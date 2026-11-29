@@ -1,0 +1,38 @@
+name: trv-direct-valve-cold-hybrid
+extends: heat-source-orchestration
+description: Direct valve control with a heat-capable AC parked by the outdoor limit.
+tags: [orchestration, direct-valve, ac]
+start: 2026-11-29T05:30:00
+duration: 7h
+house:
+  rooms:
+    wohnzimmer:
+      initial: {temperature: 23.4}
+      devices:
+        - {entity_id: climate.wz_trv, profile: sonoff_trvzb, valve_flow_exponent: 0.6}
+        - {entity_id: climate.wz_split, profile: generic_split_ac}
+        - {entity_id: climate.kessel, profile: generic_boiler, initial_mode: heat}
+helpers:
+  schedule:
+    tag: {daily: ["00:00-09:30"]}
+roommind:
+  rooms:
+    wohnzimmer:
+      devices:
+        - entity_id: climate.wz_trv
+          type: trv
+          heating_system_type: radiator
+          role: secondary
+          valve_opening_entity: number.wz_trv_valve_opening_degree
+          valve_closing_entity: number.wz_trv_valve_closing_degree
+        - {entity_id: climate.wz_split, type: ac, role: primary}
+      heat_source_primary: ac
+      heat_source_ac_min_outdoor: -10
+      comfort_temp: 23.5
+      eco_temp: 24
+timeline:
+  - {at: "+0h", do: weather.set, temperature: -14}
+expect:
+  - {invariant: no_rejected_commands}
+  - {metric: device.starts_per_day, entity_id: climate.wz_split, max: 0}
+  - {metric: device.valve_commands_per_hour, entity_id: climate.wz_trv, min: 0.1}

@@ -24,6 +24,7 @@ from .mpc_controller import (
     HARD_OVERSHOOT_CEILING,
     PLAN_DT_MINUTES,
     SAFETY_GUARD_MIN_BLOCKS,
+    can_use_ac_for_heating,
     compute_horizon_blocks,
     decide_mpc_action,
     fill_missing_targets,
@@ -366,23 +367,10 @@ def _simulate_mpc(
     w_comfort = max(1.0, cw / 10.0)
     w_energy = max(1.0, (100 - cw) / 10.0)
     approach_rate = min(1.0, APPROACH_RATE_MIN + (1.0 - APPROACH_RATE_MIN) * cw / DEFAULT_COMFORT_WEIGHT)
-    valve_modulating = is_valve_modulating(
-        room_config.get("devices", []), acs_can_heat, bool(room_config.get("temperature_sensor"))
-    )
-
     rules = heating_system_type if run_system is None else run_system
-    min_run = heat_min_run_blocks(
-        rules,
-        PLAN_DT_MINUTES,
-        q_heat=model.Q_heat,
-        scale=residual_scale,
-        tau_minutes=residual_tau,
-        fast_heater=acs_can_heat,
-    )
+    devices = room_config.get("devices", [])
+    has_external_sensor = bool(room_config.get("temperature_sensor"))
     cool_min_run = get_min_run_blocks("", PLAN_DT_MINUTES)
-    slow_heat = is_slow_heat(min_run)
-    start_penalty = slow_start_penalty(min_run, PLAN_DT_MINUTES)
-    heat_hysteresis = heat_start_hysteresis(acs_can_heat, bool(get_trv_eids(room_config.get("devices", []))))
     block_seconds = PLAN_DT_MINUTES * 60
 
     T = current_temp
@@ -415,6 +403,16 @@ def _simulate_mpc(
             action = MODE_IDLE
             pf = 0.0
         else:
+            can_use_ac = can_use_ac_for_heating(room_config, T_out, acs_can_heat, has_external_sensor)
+            valve_modulating = is_valve_modulating(devices, can_use_ac, has_external_sensor)
+            min_run = heat_min_run_blocks(
+                rules,
+                PLAN_DT_MINUTES,
+                q_heat=model.Q_heat,
+                scale=residual_scale,
+                tau_minutes=residual_tau,
+                fast_heater=can_use_ac,
+            )
             can_heat, can_cool = get_can_heat_cool(
                 room_config, T_out, ocm, ohm, acs_can_heat=acs_can_heat, override_active=override_active
             )
@@ -459,8 +457,8 @@ def _simulate_mpc(
                 override_active=override_active,
                 heating_system_type=rules,
                 approach_rate=approach_rate,
-                start_penalty=start_penalty,
-                fast_heater_shares_model=acs_can_heat,
+                start_penalty=slow_start_penalty(min_run, PLAN_DT_MINUTES),
+                fast_heater_shares_model=can_use_ac,
                 preheat_max_blocks=preheat_max_blocks(
                     cw, PLAN_DT_MINUTES, enabled=room_config.get("preheat_enabled", True)
                 ),
@@ -494,7 +492,7 @@ def _simulate_mpc(
                 heat_series,
                 cool_series,
                 guard_blocks=max(SAFETY_GUARD_MIN_BLOCKS, min_run, plan.lookahead_blocks, plan.preheat_blocks + 1),
-                slow_heat=slow_heat,
+                slow_heat=is_slow_heat(min_run),
                 previous_mode=prev_action,
                 heat_in_min_run=in_run
                 and prev_action == MODE_HEATING
@@ -504,7 +502,7 @@ def _simulate_mpc(
                 and cast(float, run_seconds) < cool_min_run * block_seconds,
                 can_heat=can_heat,
                 can_cool=can_cool,
-                heat_hysteresis=heat_hysteresis,
+                heat_hysteresis=heat_start_hysteresis(can_use_ac, bool(get_trv_eids(devices))),
                 idle_drift=partial(_idle_drift, model, T, T_out, qs, current_q_residual, q_occupancy, charge),
                 continuation_power=partial(
                     _continuation_power, optimizer, T, T_out, qs, current_q_residual, q_occupancy, charge

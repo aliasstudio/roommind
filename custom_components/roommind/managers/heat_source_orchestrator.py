@@ -82,6 +82,13 @@ def _ac_can_heat(hass: HomeAssistant, entity_id: str) -> bool:
     return not has_reliable_hvac_modes(state)
 
 
+def is_orchestrated_ac_heating_blocked(room_config: dict, outdoor_temp: float | None) -> bool:
+    minimum_outdoor = room_config.get("heat_source_ac_min_outdoor", DEFAULT_HEAT_SOURCE_AC_MIN_OUTDOOR)
+    return not room_config.get("heat_source_ac_heating", True) or (
+        outdoor_temp is not None and outdoor_temp < minimum_outdoor
+    )
+
+
 def evaluate_heat_sources(
     room_config: dict,
     mode: str,
@@ -138,7 +145,7 @@ def evaluate_heat_sources(
 
     # Hardware protection: disable AC heating in extreme cold
     is_ac_too_cold = outdoor_temp is not None and outdoor_temp < ac_min_outdoor
-    ac_disabled = is_ac_too_cold or not room_config.get("heat_source_ac_heating", True)
+    ac_disabled = is_orchestrated_ac_heating_blocked(room_config, outdoor_temp)
     if ac_disabled:
         # Remove ACs from both lists, they cannot heat
         primary_devices = [(eid, dt) for eid, dt in primary_devices if dt != "ac"]

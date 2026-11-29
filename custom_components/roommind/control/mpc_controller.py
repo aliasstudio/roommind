@@ -55,7 +55,7 @@ from ..const import (
     is_override_active,
     make_roommind_context,
 )
-from ..managers.heat_source_orchestrator import evaluate_heat_sources
+from ..managers.heat_source_orchestrator import evaluate_heat_sources, is_orchestrated_ac_heating_blocked
 from ..utils.device_utils import (
     DEFAULT_IDLE_SETBACK_OFFSET,
     DEVICE_TYPE_TRV,
@@ -1184,6 +1184,17 @@ def heat_start_hysteresis(ac_heats: bool, has_trvs: bool) -> float:
     return BANGBANG_HEAT_HYSTERESIS if ac_heats or not has_trvs else MPC_START_HYSTERESIS
 
 
+def can_use_ac_for_heating(
+    room_config: dict, outdoor_temp: float | None, acs_can_heat: bool, has_external_sensor: bool
+) -> bool:
+    return acs_can_heat and not (
+        has_external_sensor
+        and room_config.get("heat_source_orchestration", False)
+        and get_trv_eids(room_config.get("devices", []))
+        and is_orchestrated_ac_heating_blocked(room_config, outdoor_temp)
+    )
+
+
 def is_valve_modulating(devices: list[dict], acs_can_heat: bool, has_external_sensor: bool) -> bool:
     """True when the room heats only through TRVs with direct valve control (#413).
 
@@ -1639,9 +1650,6 @@ class MPCController:
             cw, PLAN_DT_MINUTES, enabled=room_config.get("preheat_enabled", True)
         )
         self._approach_rate = min(1.0, APPROACH_RATE_MIN + (1.0 - APPROACH_RATE_MIN) * cw / DEFAULT_COMFORT_WEIGHT)
-        self._valve_modulating = is_valve_modulating(
-            self._devices, check_acs_can_heat(hass, room_config), self.has_external_sensor
-        )
         self._ac_boost_delta = min(
             AC_BOOST_DELTA_MAX,
             AC_BOOST_DELTA_MIN + (AC_BOOST_DELTA_MAX - AC_BOOST_DELTA_MIN) * cw / DEFAULT_COMFORT_WEIGHT,
@@ -1733,6 +1741,15 @@ class MPCController:
             blocks = get_min_run_blocks("", PLAN_DT_MINUTES)
         return (time.time() - self._mode_on_since) < blocks * PLAN_DT_MINUTES * 60
 
+    @property
+    def _can_use_ac_for_heating(self) -> bool:
+        return can_use_ac_for_heating(
+            self.room_config,
+            self.outdoor_temp,
+            check_acs_can_heat(self.hass, self.room_config),
+            self.has_external_sensor,
+        )
+
     def _heat_min_run(self, system: str) -> int:
         """Heating min run in blocks; one block for radiators whose learned stored heat is large."""
         if not self._mpc_enabled:
@@ -1743,7 +1760,7 @@ class MPCController:
             q_heat=self._model_manager.get_model(self._area_id).Q_heat,
             scale=self._residual_scale,
             tau_minutes=self._residual_tau,
-            fast_heater=check_acs_can_heat(self.hass, self.room_config),
+            fast_heater=self._can_use_ac_for_heating,
         )
 
     def _direct_unit_running(self, mode: str, current_temp: float, targets: TargetTemps) -> bool:
@@ -1936,6 +1953,8 @@ class MPCController:
             ]
 
         run_system = self._resolve_run_system(current_temp, targets.heat)
+        acs_can_heat = self._can_use_ac_for_heating
+        valve_modulating = is_valve_modulating(self._devices, acs_can_heat, self.has_external_sensor)
         # A pre-heat towards a stricter upcoming target can run on other sources than the
         # target in force suggests (orchestration: AC alone instead of the floor). Plan once
         # more with the rules of those sources, else the AC was started on the floor's
@@ -1963,7 +1982,7 @@ class MPCController:
                 heating_system_type=run_system,
                 approach_rate=self._approach_rate,
                 start_penalty=slow_start_penalty(min_run, PLAN_DT_MINUTES),
-                fast_heater_shares_model=check_acs_can_heat(self.hass, self.room_config),
+                fast_heater_shares_model=acs_can_heat,
                 preheat_max_blocks=self._preheat_max_blocks,
                 residual_scale=self._residual_scale,
                 residual_tau=self._residual_tau,
@@ -2032,14 +2051,12 @@ class MPCController:
                 ),
                 can_heat=can_heat,
                 can_cool=can_cool,
-                heat_hysteresis=heat_start_hysteresis(
-                    check_acs_can_heat(self.hass, self.room_config), bool(self.thermostats)
-                ),
+                heat_hysteresis=heat_start_hysteresis(acs_can_heat, bool(self.thermostats)),
                 idle_drift=lambda minutes: self._predict_idle_drift(current_temp, minutes),
                 continuation_power=partial(self._gentle_power, optimizer, current_temp, outdoor_now),
                 area_id=self._area_id,
                 valve_demand=(
-                    partial(self._valve_demand, model, current_temp, outdoor_now) if self._valve_modulating else None
+                    partial(self._valve_demand, model, current_temp, outdoor_now) if valve_modulating else None
                 ),
             )
             if (

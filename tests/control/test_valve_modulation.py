@@ -107,17 +107,23 @@ def test_cooling_decision_is_left_alone():
     assert _decide(MODE_COOLING, 0.5, 24.5, demand=0.3) == (MODE_COOLING, 0.5)
 
 
-def _controller(devices, *, has_external_sensor=True, settings=None):
+def _controller(devices, *, has_external_sensor=True, settings=None, outdoor_temp=5.0, orchestrated=False):
     room = make_room()
     room["devices"] = devices
     room["thermostats"] = [d["entity_id"] for d in devices if d["type"] == "trv"]
+    room["heat_source_orchestration"] = orchestrated
+    room["heat_source_ac_min_outdoor"] = -10.0
     hass = build_hass()
-    hass.states.get = MagicMock(return_value=None)
+    hass.states.get = MagicMock(
+        side_effect=lambda entity_id: (
+            MagicMock(attributes={"hvac_modes": ["heat", "off"]}) if entity_id == AC["entity_id"] else None
+        )
+    )
     return MPCController(
         hass,
         room,
         model_manager=RoomModelManager(),
-        outdoor_temp=5.0,
+        outdoor_temp=outdoor_temp,
         settings=settings or {},
         has_external_sensor=has_external_sensor,
     )
@@ -149,8 +155,13 @@ async def test_controller_passes_the_valve_demand(monkeypatch):
     monkeypatch.setattr("custom_components.roommind.control.mpc_controller.decide_mpc_action", fake_decide)
     from custom_components.roommind.const import TargetTemps
 
-    for devices, expected in (([TRV], True), ([PLAIN_TRV], False)):
-        ctrl = _controller(devices)
+    for devices, outdoor, expected in (
+        ([TRV], 5.0, True),
+        ([PLAIN_TRV], 5.0, False),
+        ([TRV, AC], -14.0, True),
+        ([TRV, AC], -10.0, False),
+    ):
+        ctrl = _controller(devices, outdoor_temp=outdoor, orchestrated=True)
         ctrl._evaluate_mpc(20.5, TargetTemps(heat=21.0, cool=24.0))
         assert (seen["valve_demand"] is not None) is expected
         if expected:

@@ -802,6 +802,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         current_temp: float | None,
         target_temp: float | None,
         controllable: bool,
+        heat_source_plan: HeatSourcePlan | None = None,
     ) -> None:
         """Act on a mode that runs at full power without moving the room.
 
@@ -832,6 +833,11 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             controllable=controllable,
         )
         ac_eids = get_ac_eids(room.get("devices", []))
+        if mode == MODE_HEATING and heat_source_plan is not None:
+            active_eids = {command.entity_id for command in heat_source_plan.commands if command.active}
+            ac_eids = [entity_id for entity_id in ac_eids if entity_id in active_eids]
+        elif mode == MODE_HEATING and ac_heating_excluded(room):
+            ac_eids = []
 
         if verdict is WatchdogVerdict.OK:
             if area_id in self._watchdog_alerted and not self._watchdog.get_state(area_id, current_temp).stalled:
@@ -1893,6 +1899,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             current_temp=current_temp,
             target_temp=targets.heat if mode == MODE_HEATING else targets.cool,
             controllable=climate_active and not window_open and not force_off,
+            heat_source_plan=heat_source_plan,
         )
 
         room_state = self._build_room_state_dict(

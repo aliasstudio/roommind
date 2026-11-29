@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from custom_components.roommind.const import WATCHDOG_GRACE_S, WATCHDOG_NOTIFICATION_ID_PREFIX
+from custom_components.roommind.managers.effectiveness_watchdog import WatchdogVerdict
+from custom_components.roommind.managers.heat_source_orchestrator import DeviceCommand, HeatSourcePlan
 
 from .conftest import _create_coordinator
 
@@ -64,3 +66,32 @@ async def test_excluding_a_room_takes_its_alert_down(hass, mock_config_entry):
         )
     dismiss.assert_called_once_with(hass, WATCHDOG_NOTIFICATION_ID_PREFIX + AREA)
     assert AREA not in coordinator._watchdog_alerted
+
+
+@pytest.mark.asyncio
+async def test_watchdog_skips_ac_outside_the_heat_source_plan(hass, mock_config_entry):
+    coordinator = _create_coordinator(hass, mock_config_entry)
+    room = {**ROOM, "devices": [*ROOM["devices"], {"entity_id": "climate.ac", "type": "ac"}]}
+    with (
+        patch.object(coordinator._watchdog, "evaluate", return_value=WatchdogVerdict.REARM),
+        patch.object(hass.services, "async_call", new_callable=AsyncMock) as call,
+        patch(f"{MODULE}.async_create_notification") as notify,
+    ):
+        await coordinator._check_mode_effectiveness(
+            area_id=AREA,
+            room=room,
+            settings={},
+            mode="heating",
+            power_fraction=1.0,
+            current_temp=20.7,
+            target_temp=23.0,
+            controllable=True,
+            heat_source_plan=HeatSourcePlan(
+                commands=[DeviceCommand("climate.balkon_trv", "primary", "thermostat", True, 1.0, "active")],
+                active_sources="primary",
+                reason="AC blocked",
+            ),
+        )
+    call.assert_not_awaited()
+    notify.assert_called_once()
+    assert AREA in coordinator._watchdog_alerted
