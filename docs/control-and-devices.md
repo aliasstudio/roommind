@@ -21,6 +21,24 @@ When a schedule block raises the target (for example eco 17 °C until 06:00, the
 - Rooms with an AC that cools pre-cool the same way: when a cooler schedule block (for example comfort 24 °C after eco 27 °C) cannot be reached by starting shortly before it, cooling starts early enough that the room is near the target when the block begins. It counts on the AC pulling the air down quickly at the start of a run, as the learned model does. The slider limit and the room switch apply to pre-cooling too; the switch is then called `Pre-cool before schedule blocks` (cool only) or `Pre-heat and pre-cool before schedule blocks`.
 - `Simple` control mode does not pre-heat or pre-cool.
 
+#### Per schedule block
+
+A schedule block can differ from the room's switch. In RoomMind's schedule editor, open the block and pick under **Pre-heating**: `Like the room`, `On`, `Limited` (with the minutes) or `Off`. The editor stores it as `preheat` in the block's data, next to `temperature`, which can also be set by hand in Home Assistant's schedule helper:
+
+```yaml
+- from: "06:00:00"
+  to: "08:00:00"
+  data:
+    temperature: 22
+    preheat: 45     # at most 45 minutes ahead
+- from: "17:00:00"
+  to: "22:00:00"
+  data:
+    preheat: false  # only shortly before the block
+```
+
+`true` pre-heats even in a room whose switch is off, `false` (or `0`) behaves like the switch turned off for this block, a number limits the lead to that many minutes. The same goes for pre-cooling before a cooler block. Without `preheat` the room's switch applies. The `Priority` slider still limits the lead on top. Like the switch, it applies to rooms in `Intelligent (MPC)` mode and not to the screed pre-heating of underfloor heating. The editor shows the choice only when a room using the schedule can start early, and names it after what those rooms do (`Pre-heating`, `Pre-cooling` or both).
+
 This setting does **not** change your schedule targets, overrides, comfort temperature, or eco temperature. It only changes how aggressively MPC tries to reach and hold those targets.
 
 ## Thermostat vs Climate Device
@@ -48,7 +66,7 @@ This matters for the options below.
 
 ## Changes Made on the Device
 
-RoomMind writes its setpoint to every device it controls and sets it again when the device reports something else, so a turn of the TRV dial is undone with RoomMind's next command (usually within 30 seconds; a TRV that RoomMind switched off keeps the value until its next run). With `Take over changes made on the device` (schedule settings of the room, off by default) such a change becomes the room target instead, until the next change of the active schedule, like a temperature set on the room climate entity. Without a schedule it holds until you end the override; if the schedule helper cannot be read at that moment, for 4 hours. A running override, also one with a duration, is replaced and then holds until the next schedule change as well.
+RoomMind writes its setpoint to every device it controls and sets it again when the device reports something else, so a turn of the TRV dial is undone with RoomMind's next command (usually within 30 seconds; a TRV that RoomMind switched off keeps the value until its next run). With `Take over changes made on the device` (schedule settings of the room, off by default) such a change becomes the room target instead, until the next change of the active schedule, like a temperature set on the room climate entity. Without a schedule it holds until you end the override; if the schedule helper cannot be read at that moment, for 6 hours. A running override, also one with a duration, is replaced and then holds until the next schedule change as well.
 
 - The value set on the device is the new target, also in `Full Control`, where the device showed RoomMind's boost or idle setpoint before (e.g. 29.5 °C while heating, or 5 °C while idle). A direct setpoint offset is taken off again. Afterwards the device shows RoomMind's setpoint for the new target, not the value turned in.
 - ACs count too: a TRV and an AC in heating mode change the heating side, an AC in cooling or dry mode the cooling side, a range change on a `heat_cool` device both sides.
@@ -125,12 +143,16 @@ An AC in `Direct` mode decides itself when its compressor runs. Once a run has s
 
 #### Setpoint offset
 
-Some devices measure the room differently than your room sensor, for example an AC mounted near the floor that cools its own sensor. With `Direct` and an external room sensor you can set a `Setpoint offset` (-5 to +5 °C, step 0.5, default 0). It is added to the room target before the target is sent to the device, for heating and cooling alike.
+Some devices measure the room differently than your room sensor, for example an AC mounted near the floor that cools its own sensor. With `Direct` and an external room sensor you can set a `Setpoint offset` (-10 to +10 °C, step 0.5, default 0). It is added to the room target before the target is sent to the device, for heating and cooling alike.
 
 - Device reads **colder** than the room: use a **negative** value.
 - Device reads **warmer** than the room: use a **positive** value.
 
 Example: the room target is 24°C. While cooling, the device thinks the room is 2° colder than it is and switches off too early. Set the offset to `-2`: the device receives 22°C and keeps running until the room is really at 24°C.
+
+A TRV that measures on its body, next to the radiator, can read several degrees above the room once the radiator is hot and close on its own before the room is warm. A larger positive offset keeps its valve open, so the room sensor decides when to stop.
+
+On an AC with the `Setback` idle action the idle setpoint is the target + offset - 2 °C while heating (target + offset + 2 °C while cooling), so a large offset keeps the AC working while idle: offset +10 and target 21 °C give 29 °C. With large offsets use `Turn off` as the idle action. TRVs only offer `Turn off` and `Low setpoint`, which do not use the offset.
 
 The offset is applied before the device limits (`min_temp`/`max_temp`) and the step rounding, and it is kept for the `Setback` idle action. It has no effect in `Proportional` mode. The field is only offered in rooms with an external room sensor, because Managed rooms have no reference to correct against; an old value stays ignored there. On Fahrenheit systems the field is shown in °F.
 
@@ -175,7 +197,7 @@ To use it, open the TRV in the room's device list and switch on `Direct valve co
 
 The SONOFF TRV-ZBT (gen2) names its two values differently in Zigbee2MQTT: `heating_valve_position` and `idle_valve_position`. Its second value is not a closing degree but the valve opening while the TRV does not heat. Pick `heating_valve_position` as the opening degree and `idle_valve_position` as the second value, then set `Second value is` to `Opening while idle`. Left at `Closing degree`, the valve stays open whenever the room needs no heat.
 
-How it behaves:
+How it behaves (TRVs with one valve position entity differ in how a position is held and handed back, see [below](#trvs-with-a-single-valve-position-entity)):
 
 - While heating, RoomMind sets the opening degree to the heating power and the closing degree to `100 - opening` (with `Opening while idle`: both to the heating power), so the valve stays at that position whatever the TRV's own controller decides. The TRV keeps getting its proportional setpoint as before. The setpoint mode does not apply to these TRVs.
 - In a room that heats only through TRVs with direct valve control (no heat-capable AC that heats along, no underfloor heating), a running room keeps heating at the target with the power that holds it there, instead of stopping and restarting below it. The opening is the share of full heating power the learned room model needs to hold the target (losses minus sun and occupancy), plus 100 % per 1 °C below the target; above the target it drops until the valve closes. A new run still starts only below the start hysteresis, and pre-heating ahead of a schedule block works as for other TRVs. The heating power shown in the room is the opening RoomMind computes; the valve follows it within the limits below.
@@ -185,6 +207,26 @@ How it behaves:
 - The valve is also handed back this way when you switch it off (or clear the fields), remove the TRV or the room, switch climate control off, reload or remove the integration, or the room has no external sensor (`Managed` mode). When RoomMind lets go of a heating TRV this way, the TRV also gets the room target as its setpoint, so it works like a normal thermostat again instead of heating on RoomMind's raised setpoint. Degrees you change by hand afterwards stay as you set them until the next restart or reload; to set them yourself for good, switch direct valve control off. While RoomMind controls the valve, a limit you set on the degrees yourself (for example for hydraulic balancing) is overwritten: RoomMind uses the full range.
 - In such a room the valve closes at the latest 0.5 °C above the target. In mixed rooms the valve follows the heating power of the normal on/off rules.
 - During the first days, while the room model learns, RoomMind controls the room with simple on/off rules and the valve opens fully when heating.
+
+### TRVs with a single valve position entity
+
+Some TRVs have one `number` entity that is the valve position itself and no second value, for example the Bosch Radiator Thermostat II (BTH-RA) in Zigbee2MQTT (`pi_heating_demand`). Set `Second value is` to `Not present` and pick that entity as the valve position.
+
+These TRVs differ from the ones above in two ways:
+
+- A written position holds only for a while: a BTH-RA moves the valve by its own controller again 15 minutes after the last write. RoomMind therefore sends the position it holds again every 10 minutes, also when it has not changed. That is one write per TRV every 10 minutes while the room heats; the motor does not move for it.
+- There is no device default to hand back. When the room stops heating or RoomMind lets go of the valve (switched off, room removed, climate control off, reload), it sets the position to 0 % (closed) and leaves the rest to the TRV: its own controller moves the valve again after its timeout, on a BTH-RA within 15 minutes. A written position also survives the TRV being switched off and a restart of Home Assistant, so once after a start RoomMind closes a valve it finds open while the room is not heating. After that a valve RoomMind has not written is left alone.
+
+Use this mode only for TRVs that take the valve back by themselves. One that keeps a written position for good would stay closed after RoomMind lets go, until you set the position yourself.
+
+### TRVs that take a valve position only while switched off
+
+Some TRVs refuse a valve position while their climate entity is in `heat` and take it only while it is off, for example the Shelly TRV BLE through ZHA (`number.<name>_valve_position`). For these, pick the valve position entity with `Second value is` set to `Not present` (see above) and switch on `Thermostat stays off`; the switch appears only in that mode.
+
+- While the room heats, RoomMind switches the TRV off and sets the valve position; the TRV gets no setpoint. While the room does not heat, the valve is set to 0 % and the TRV stays off.
+- `When idle` does not apply: a low setpoint would switch the TRV to `heat`, where it refuses the closing position. The setting is hidden for these TRVs.
+- When RoomMind lets go of a valve it holds (direct valve control switched off, room removed, climate control off, reload), it closes the valve and switches the TRV to `heat` with the room target, so it works as a normal thermostat again.
+- Without an external room sensor (`Managed` mode) RoomMind does not hold the valve: the TRV is switched to `heat` and regulates by its own setpoint, and it is switched off while the room does not heat.
 
 A valve does not deliver heat in proportion to its opening: many radiators give most of their output at a small opening. RoomMind learns the room's response at the openings it actually uses.
 

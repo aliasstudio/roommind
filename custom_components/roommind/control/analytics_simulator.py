@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from functools import partial
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from ..const import (
     APPROACH_RATE_MIN,
@@ -37,7 +37,7 @@ from .mpc_controller import (
     outdoor_gate_limits,
     valve_demand,
 )
-from .mpc_optimizer import MPCOptimizer, preheat_max_blocks, slow_start_penalty
+from .mpc_optimizer import MPCOptimizer, preheat_lead_blocks, preheat_max_blocks, slow_start_penalty
 from .residual_heat import (
     advance_rebound,
     build_residual_series,
@@ -47,6 +47,9 @@ from .residual_heat import (
     mean_rebound,
 )
 from .thermal_model import RCModel, ThermalEKF
+
+if TYPE_CHECKING:
+    from ..managers.solar_sensor_manager import RoomSolar
 
 
 def build_forecast_outdoor_series(
@@ -92,6 +95,7 @@ def build_forecast_solar_series(
     forecast: list[dict],
     n_blocks: int,
     shading_factor: float = 1.0,
+    room_solar: RoomSolar | None = None,
 ) -> list[float] | None:
     """Build solar series for analytics prediction from forecast cloud coverage.
 
@@ -116,6 +120,9 @@ def build_forecast_solar_series(
             cloud_series.append(cloud_series[-1] if cloud_series else None)
 
     series = build_solar_series(latitude, longitude, n_blocks, 5.0, cloud_series=cloud_series)
+    if room_solar is not None:
+        # The room's sun sensor: same profile as the controller's forecast
+        series = room_solar.scale(series, time.time(), 5.0)
     if series is not None and shading_factor != 1.0:
         series = [s * shading_factor for s in series]
     return series
@@ -429,6 +436,12 @@ def _simulate_mpc(
             heat_series = [h for h, _ in filled]
             cool_series = [c for _, c in filled]
             schedule_series = _schedule_series(window, T)
+            # Schedule blocks with their own ``preheat`` (see make_preheat_lead_resolver)
+            lead_blocks = (
+                [preheat_lead_blocks(tf.get("preheat_lead"), PLAN_DT_MINUTES) for tf in window]
+                if window and "preheat_lead" in window[0]
+                else None
+            )
             remaining_outdoor = outdoor_series[i : i + len(window)]
             remaining_solar = solar_series[i : i + len(window)] if solar_series else None
             # Build residual series for remaining blocks
@@ -460,10 +473,11 @@ def _simulate_mpc(
                 start_penalty=slow_start_penalty(min_run, PLAN_DT_MINUTES),
                 fast_heater_shares_model=can_use_ac,
                 preheat_max_blocks=preheat_max_blocks(
-                    cw, PLAN_DT_MINUTES, enabled=room_config.get("preheat_enabled", True)
+                    cw, PLAN_DT_MINUTES, enabled=lead_blocks is not None or room_config.get("preheat_enabled", True)
                 ),
                 residual_scale=residual_scale,
                 residual_tau=residual_tau,
+                preheat_lead_blocks=lead_blocks,
             )
             plan = optimizer.optimize(
                 T_room=T,

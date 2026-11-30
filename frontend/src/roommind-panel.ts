@@ -1,6 +1,12 @@
 import { LitElement, html, css, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import type { HomeAssistant, PriceStatus, RoomConfig, RoomWithoutArea } from "./types";
+import type {
+  HomeAssistant,
+  PriceStatus,
+  RoomConfig,
+  RoomWithoutArea,
+  PresenceAwayAction,
+} from "./types";
 import { loadHaElements } from "./load-ha-elements";
 import { noteServerTime } from "./utils/server-clock";
 import { localize } from "./utils/localize";
@@ -81,9 +87,12 @@ export class RoomMindPanel extends LitElement {
   @state() private _coilDryMinutes = 20;
   @state() private _coilDryMode = "fan_only";
   @state() private _coilDryFanMode = "low";
+  @state() private _moldDetectionEnabled = false;
+  @state() private _moldPreventionEnabled = false;
+  @state() private _moldPreventionIntensity = "medium";
   @state() private _anyoneHome = true;
   @state() private _presencePersons: string[] = [];
-  @state() private _presenceAwayAction: "eco" | "off" = "eco";
+  @state() private _presenceAwayAction: PresenceAwayAction = "eco";
   @state() private _saveStatus: "idle" | "saving" | "saved" | "error" = "idle";
   @state() private _roomOrder: string[] = [];
   @state() private _groupByFloor = false;
@@ -485,6 +494,7 @@ export class RoomMindPanel extends LitElement {
         .kind=${this._scheduleKind}
         .rooms=${this._rooms}
         .scheduleOffAction=${this._scheduleOffAction}
+        .controlMode=${this._controlMode}
         @schedule-closed=${this._onScheduleClosed}
       ></rs-schedule-editor>`;
     }
@@ -551,6 +561,9 @@ export class RoomMindPanel extends LitElement {
             .outdoorTemp=${this._outdoorTemp}
             .vacationActive=${this._vacationActive}
             .vacationUntil=${this._vacationUntil}
+            .moldDetectionEnabled=${this._moldDetectionEnabled}
+            .moldPreventionEnabled=${this._moldPreventionEnabled}
+            .moldPreventionIntensityGlobal=${this._moldPreventionIntensity}
             @room-updated=${this._onRoomUpdated}
             @room-deleted=${this._onRoomDeleted}
             @open-analytics=${this._onGoToAnalytics}
@@ -693,7 +706,7 @@ export class RoomMindPanel extends LitElement {
         price_status?: PriceStatus | null;
         anyone_home: boolean;
         presence_persons: string[];
-        presence_away_action: "eco" | "off";
+        presence_away_action: PresenceAwayAction;
         schedule_off_action: "eco" | "off";
         valve_protection_enabled: boolean;
         coil_dry_enabled: boolean;
@@ -701,6 +714,9 @@ export class RoomMindPanel extends LitElement {
         coil_dry_mode: string;
         coil_dry_fan_mode: string;
         server_time?: number;
+        mold_detection_enabled: boolean;
+        mold_prevention_enabled: boolean;
+        mold_prevention_intensity: string;
       }>({
         type: "roommind/rooms/list",
       });
@@ -731,6 +747,9 @@ export class RoomMindPanel extends LitElement {
       this._coilDryMinutes = result.coil_dry_minutes ?? 20;
       this._coilDryMode = result.coil_dry_mode ?? "fan_only";
       this._coilDryFanMode = result.coil_dry_fan_mode ?? "low";
+      this._moldDetectionEnabled = result.mold_detection_enabled ?? false;
+      this._moldPreventionEnabled = result.mold_prevention_enabled ?? false;
+      this._moldPreventionIntensity = result.mold_prevention_intensity ?? "medium";
       this._anyoneHome = result.anyone_home ?? true;
       this._presencePersons = result.presence_persons ?? [];
       this._presenceAwayAction = result.presence_away_action ?? "eco";

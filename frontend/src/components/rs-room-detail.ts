@@ -11,6 +11,9 @@ import type {
   DeviceConfig,
   DeviceType,
   DeviceRole,
+  RoomFanMode,
+  PresenceAwayAction,
+  OverrideDurationMode,
 } from "../types";
 import "./room-detail/rs-room-hero";
 import "./rs-schedule-settings";
@@ -28,6 +31,8 @@ import "./shared/rs-confirm-dialog";
 import "./shared/rs-list-card";
 import "./shared/rs-list-row";
 import "./shared/rs-segmented";
+import "./shared/rs-field";
+import "./shared/rs-number-field";
 import {
   coversHelp,
   devicesHelp,
@@ -44,6 +49,7 @@ import { errorText } from "../utils/errors";
 import { showToast } from "../utils/toast";
 import { fireSaveStatus } from "../utils/events";
 import { deviceAbilities, modeFits, resolveHeatingSystemType } from "../utils/device-utils";
+import { preheatSides, type PreheatSides } from "../utils/preheat-sides";
 import { DEFAULT_CO2_THRESHOLD, DEFAULT_OCCUPANCY_ECO_DELAY } from "../utils/constants";
 import { NO_OVERRIDE, type EffectiveOverride } from "../utils/override";
 import { tokens } from "../styles/tokens";
@@ -112,7 +118,28 @@ const ROOM_FIELDS: [string, RoomFieldSync][] = [
   ["voc_sensor", plain("_vocSensor", (c) => c?.voc_sensor ?? "")],
   ["voc_threshold", plain("_vocThreshold", (c) => c?.voc_threshold ?? null)],
   ["ventilation_entity", plain("_ventilationEntity", (c) => c?.ventilation_entity ?? "")],
+  ["humidity_max", plain("_humidityMax", (c) => c?.humidity_max ?? null)],
+  ["humidity_min", plain("_humidityMin", (c) => c?.humidity_min ?? null)],
+  ["dehumidifier_entity", plain("_dehumidifierEntity", (c) => c?.dehumidifier_entity ?? "")],
+  ["humidifier_entity", plain("_humidifierEntity", (c) => c?.humidifier_entity ?? "")],
+  ["solar_sensor", plain("_solarSensor", (c) => c?.solar_sensor ?? "")],
+  ["room_fan_entity", plain("_roomFanEntity", (c) => c?.room_fan_entity ?? "")],
+  ["room_fan_mode", plain("_roomFanMode", (c) => c?.room_fan_mode ?? "both")],
+  ["ac_dry_enabled", plain("_acDryEnabled", (c) => c?.ac_dry_enabled ?? true)],
   ["preheat_enabled", plain("_preheatEnabled", (c) => c?.preheat_enabled ?? true)],
+  ["mold_enabled", plain("_moldEnabled", (c) => c?.mold_enabled ?? true)],
+  [
+    "mold_prevention_intensity",
+    plain("_moldPreventionIntensity", (c) => c?.mold_prevention_intensity ?? ""),
+  ],
+  [
+    "override_duration_mode",
+    plain("_overrideDurationMode", (c) => c?.override_duration_mode ?? "schedule"),
+  ],
+  [
+    "override_duration_minutes",
+    plain("_overrideDurationMinutes", (c) => c?.override_duration_minutes ?? 120),
+  ],
   [
     "follow_device_setpoint",
     plain("_followDeviceSetpoint", (c) => c?.follow_device_setpoint ?? false),
@@ -131,6 +158,8 @@ const ROOM_FIELDS: [string, RoomFieldSync][] = [
   ["comfort_cool", plain("_comfortCool", (c) => c?.comfort_cool ?? 24.0)],
   ["eco_heat", plain("_ecoHeat", (c) => c?.eco_heat ?? c?.eco_temp ?? 17.0)],
   ["eco_cool", plain("_ecoCool", (c) => c?.eco_cool ?? 27.0)],
+  ["away_heat", plain("_awayHeat", (c) => c?.away_heat ?? null)],
+  ["away_cool", plain("_awayCool", (c) => c?.away_cool ?? null)],
   [
     "presence_persons",
     {
@@ -233,7 +262,7 @@ export class RsRoomDetail extends LitElement {
   @property({ type: Boolean }) public climateControlActive = true;
   /** Global: what rooms do while their schedule is off / everybody is away. */
   @property({ type: String }) public scheduleOffAction: "eco" | "off" = "eco";
-  @property({ type: String }) public presenceAwayAction: "eco" | "off" = "eco";
+  @property({ type: String }) public presenceAwayAction: PresenceAwayAction = "eco";
 
   @property({ type: Boolean }) public valveProtectionEnabled = false;
   @property({ type: String }) public controlMode: "mpc" | "bangbang" = "mpc";
@@ -244,6 +273,9 @@ export class RsRoomDetail extends LitElement {
   @property({ attribute: false }) public outdoorTemp: number | null = null;
   @property({ type: Boolean }) public vacationActive = false;
   @property({ attribute: false }) public vacationUntil: number | null = null;
+  @property({ type: Boolean }) public moldDetectionEnabled = false;
+  @property({ type: Boolean }) public moldPreventionEnabled = false;
+  @property({ type: String }) public moldPreventionIntensityGlobal = "medium";
 
   @state() private _devices: DeviceConfig[] = [];
   @state() private _selectedTempSensor = "";
@@ -252,6 +284,8 @@ export class RsRoomDetail extends LitElement {
   @state() private _occupancyEcoEnabled = false;
   @state() private _preheatEnabled = true;
   @state() private _followDeviceSetpoint = false;
+  @state() private _overrideDurationMode: OverrideDurationMode = "schedule";
+  @state() private _overrideDurationMinutes = 120;
   @state() private _priceShift = 0;
   @state() private _heatSourcePriceAware = false;
   @state() private _heatSourcePrimary: HeatSourcePrimary = "trv";
@@ -262,6 +296,16 @@ export class RsRoomDetail extends LitElement {
   @state() private _vocSensor = "";
   @state() private _vocThreshold: number | null = null;
   @state() private _ventilationEntity = "";
+  @state() private _humidityMax: number | null = null;
+  @state() private _humidityMin: number | null = null;
+  @state() private _dehumidifierEntity = "";
+  @state() private _humidifierEntity = "";
+  @state() private _solarSensor = "";
+  @state() private _roomFanEntity = "";
+  @state() private _roomFanMode: RoomFanMode = "both";
+  @state() private _acDryEnabled = true;
+  @state() private _moldEnabled = true;
+  @state() private _moldPreventionIntensity = "";
   @state() private _selectedWindowSensors: Set<string> = new Set();
   @state() private _windowOpenDelay = 0;
   @state() private _windowCloseDelay = 0;
@@ -271,6 +315,8 @@ export class RsRoomDetail extends LitElement {
   @state() private _comfortHeat = 21.0;
   @state() private _comfortCool = 24.0;
   @state() private _ecoHeat = 17.0;
+  @state() private _awayHeat: number | null = null;
+  @state() private _awayCool: number | null = null;
   @state() private _ecoCool = 27.0;
   @state() private _error = "";
   @state() private _dirty = false;
@@ -548,6 +594,7 @@ export class RsRoomDetail extends LitElement {
             .outdoorTemp=${this.outdoorTemp}
             .vacationActive=${this.vacationActive}
             .vacationUntil=${this.vacationUntil}
+            .presenceAwayAction=${this.presenceAwayAction}
             @display-name-changed=${this._onDisplayNameChanged}
           >
             ${
@@ -670,10 +717,14 @@ export class RsRoomDetail extends LitElement {
           .comfortCool=${this._comfortCool}
           .ecoHeat=${this._ecoHeat}
           .ecoCool=${this._ecoCool}
+          .awayHeat=${this._awayHeat}
+          .awayCool=${this._awayCool}
           .climateMode=${this._climateMode}
           .scheduleTempWarnings=${live?.schedule_temp_warnings ?? []}
           .preheatEnabled=${this._preheatEnabled}
           .followDeviceSetpoint=${this._followDeviceSetpoint}
+          .overrideDurationMode=${this._overrideDurationMode}
+          .overrideDurationMinutes=${this._overrideDurationMinutes}
           .priceShift=${this._priceShift}
           .priceConfigured=${this.priceConfigured}
           .preheatSides=${this._preheatSides()}
@@ -799,6 +850,21 @@ export class RsRoomDetail extends LitElement {
         .vocSensor=${this._vocSensor}
         .vocThreshold=${this._vocThreshold}
         .ventilationEntity=${this._ventilationEntity}
+        .humidityMax=${this._humidityMax}
+        .humidityMin=${this._humidityMin}
+        .dehumidifierEntity=${this._dehumidifierEntity}
+        .humidifierEntity=${this._humidifierEntity}
+        .solarSensor=${this._solarSensor}
+        .roomFanEntity=${this._roomFanEntity}
+        .roomFanMode=${this._roomFanMode}
+        .roomFanChoice=${this._roomFanChoice()}
+        .acDryEnabled=${this._acDryEnabled}
+        .acDryChoice=${this._acDryChoice()}
+        .moldDetectionEnabled=${this.moldDetectionEnabled}
+        .moldPreventionEnabled=${this.moldPreventionEnabled}
+        .moldPreventionIntensityGlobal=${this.moldPreventionIntensityGlobal}
+        .moldEnabled=${this._moldEnabled}
+        .moldPreventionIntensity=${this._moldPreventionIntensity}
         .live=${this.config?.live}
         .windowSensors=${this._selectedWindowSensors}
         .windowOpenDelay=${this._windowOpenDelay}
@@ -903,7 +969,12 @@ export class RsRoomDetail extends LitElement {
         return html`<rs-edit-dialog
           open
           icon="mdi:thermometer"
-          .heading=${localize("detail.schedule.dialog_temps", lang)}
+          .heading=${localize(
+            this.presenceAwayAction === "away"
+              ? "detail.schedule.dialog_temps_away"
+              : "detail.schedule.dialog_temps",
+            lang,
+          )}
           hasInfo
           .error=${this._error}
           @rs-dialog-closed=${this._closeEdit}
@@ -915,7 +986,12 @@ export class RsRoomDetail extends LitElement {
             .comfortCool=${this._comfortCool}
             .ecoHeat=${this._ecoHeat}
             .ecoCool=${this._ecoCool}
+            .showAway=${this.presenceAwayAction === "away"}
+            .awayHeat=${this._awayHeat}
+            .awayCool=${this._awayCool}
             .climateMode=${this._climateMode}
+            @away-heat-changed=${this._onAwayHeatChanged}
+            @away-cool-changed=${this._onAwayCoolChanged}
             @comfort-heat-changed=${this._onComfortHeatChanged}
             @comfort-cool-changed=${this._onComfortCoolChanged}
             @eco-heat-changed=${this._onEcoHeatChanged}
@@ -941,6 +1017,56 @@ export class RsRoomDetail extends LitElement {
             .shiftCool=${this.config?.live?.price_shift_cool ?? 0}
             @price-shift-changed=${this._onPriceShiftChanged}
           ></rs-price-shift>
+        </rs-edit-dialog>`;
+      case "manual":
+        return html`<rs-edit-dialog
+          open
+          icon="mdi:hand-back-right-outline"
+          .heading=${localize("schedule.manual_title", lang)}
+          .error=${this._error}
+          @rs-dialog-closed=${this._closeEdit}
+        >
+          <rs-field
+            .label=${localize("schedule.manual_duration_label", lang)}
+            .hint=${
+              this._overrideDurationMode === "schedule" && this._schedules.length === 0
+                ? `${localize("schedule.manual_hint", lang)} ${localize("schedule.manual_no_schedule", lang)}`
+                : localize("schedule.manual_hint", lang)
+            }
+          >
+            <rs-segmented
+              wrap
+              .label=${localize("schedule.manual_duration_label", lang)}
+              .options=${(["schedule", "minutes", "permanent"] as const).map((v) => ({
+                value: v,
+                label: localize(`schedule.manual_duration_${v}`, lang),
+              }))}
+              .value=${this._overrideDurationMode}
+              @value-changed=${(e: CustomEvent<{ value: string }>) => {
+                const v = e.detail.value as OverrideDurationMode;
+                if (!v || v === this._overrideDurationMode) return;
+                this._overrideDurationMode = v;
+                this._autoSave();
+              }}
+            ></rs-segmented>
+          </rs-field>
+          ${
+            this._overrideDurationMode === "minutes"
+              ? html`<rs-number-field
+                  style="margin-top: 16px"
+                  .label=${localize("schedule.manual_minutes_label", lang)}
+                  suffix="min"
+                  .min=${5}
+                  .max=${1440}
+                  .step=${5}
+                  .value=${this._overrideDurationMinutes}
+                  @value-changed=${(e: CustomEvent<{ value: number }>) => {
+                    this._overrideDurationMinutes = e.detail.value;
+                    this._autoSave();
+                  }}
+                ></rs-number-field>`
+              : nothing
+          }
         </rs-edit-dialog>`;
       case "devices":
         return html`<rs-edit-dialog
@@ -994,6 +1120,21 @@ export class RsRoomDetail extends LitElement {
             .vocSensor=${this._vocSensor}
             .vocThreshold=${this._vocThreshold}
             .ventilationEntity=${this._ventilationEntity}
+            .humidityMax=${this._humidityMax}
+            .humidityMin=${this._humidityMin}
+            .dehumidifierEntity=${this._dehumidifierEntity}
+            .humidifierEntity=${this._humidifierEntity}
+            .solarSensor=${this._solarSensor}
+            .roomFanEntity=${this._roomFanEntity}
+            .roomFanMode=${this._roomFanMode}
+            .roomFanChoice=${this._roomFanChoice()}
+            .acDryEnabled=${this._acDryEnabled}
+            .acDryChoice=${this._acDryChoice()}
+            .moldDetectionEnabled=${this.moldDetectionEnabled}
+            .moldPreventionEnabled=${this.moldPreventionEnabled}
+            .moldPreventionIntensityGlobal=${this.moldPreventionIntensityGlobal}
+            .moldEnabled=${this._moldEnabled}
+            .moldPreventionIntensity=${this._moldPreventionIntensity}
             .live=${this.config?.live}
             .windowSensors=${this._selectedWindowSensors}
             .windowOpenDelay=${this._windowOpenDelay}
@@ -1209,26 +1350,15 @@ export class RsRoomDetail extends LitElement {
     return this.presenceEnabled && !this._ignorePresence && this.presencePersons.length > 0;
   }
 
-  /**
-   * Where the pre-heat/pre-cool lead applies: MPC with a room sensor and a schedule (or price
-   * shift) to start early for. Heating: not cool_only; underfloor heating pre-heats through its
-   * own control, unless an orchestrated AC heats the room. Cooling: an AC, not heat_only.
-   */
-  private _preheatSides(): "" | "heat" | "cool" | "both" {
-    if (
-      (!this._schedules.length && !(this._priceShift > 0)) ||
-      this.controlMode !== "mpc" ||
-      !this._selectedTempSensor
-    ) {
-      return "";
-    }
-    const hasAc = this._devices.some((d) => d.type === "ac");
-    const acHeats = this._heatSourceOrchestration && hasAc;
-    const heat =
-      this._climateMode !== "cool_only" &&
-      (resolveHeatingSystemType(this._devices) !== "underfloor" || acHeats);
-    const cool = this._climateMode !== "heat_only" && hasAc;
-    return heat && cool ? "both" : heat ? "heat" : cool ? "cool" : "";
+  private _preheatSides(): PreheatSides {
+    return preheatSides({
+      controlMode: this.controlMode,
+      tempSensor: this._selectedTempSensor,
+      startsEarly: this._schedules.length > 0 || this._priceShift > 0,
+      climateMode: this._climateMode,
+      devices: this._devices,
+      heatSourceOrchestration: this._heatSourceOrchestration,
+    });
   }
 
   private _onPreheatChanged(e: CustomEvent<{ value: boolean }>) {
@@ -1249,6 +1379,21 @@ export class RsRoomDetail extends LitElement {
   private _onEcoCoolChanged(e: CustomEvent<{ value: number }>) {
     this._ecoCool = e.detail.value;
     if (this._ecoHeat > this._ecoCool) this._ecoHeat = this._ecoCool;
+    this._autoSave();
+  }
+
+  /** The away level starts from eco: the first change on one side fixes both. */
+  private _onAwayHeatChanged(e: CustomEvent<{ value: number }>) {
+    this._awayHeat = e.detail.value;
+    this._awayCool ??= this._ecoCool;
+    if (this._awayCool < this._awayHeat) this._awayCool = this._awayHeat;
+    this._autoSave();
+  }
+
+  private _onAwayCoolChanged(e: CustomEvent<{ value: number }>) {
+    this._awayCool = e.detail.value;
+    this._awayHeat ??= this._ecoHeat;
+    if (this._awayHeat > this._awayCool) this._awayHeat = this._awayCool;
     this._autoSave();
   }
 
@@ -1278,6 +1423,24 @@ export class RsRoomDetail extends LitElement {
     this._autoSave();
   }
 
+  /** Heating or cooling only, or both: a choice only where the room can do both (#266). */
+  private _roomFanChoice(): boolean {
+    return this._climateMode === "auto" && this._devices.some((d) => d.type === "ac");
+  }
+
+  /**
+   * AC dry is offered where it can run: room sensor, not heat only, an AC listing `dry` (#440).
+   * Once switched off it stays visible while the room has an AC, so it can be switched back on.
+   */
+  private _acDryChoice(): boolean {
+    if (!this._selectedTempSensor || this._climateMode === "heat_only") return false;
+    return this._devices.some((d) => {
+      if (d.type !== "ac") return false;
+      const modes = this.hass.states[d.entity_id]?.attributes?.hvac_modes;
+      return !this._acDryEnabled || (Array.isArray(modes) && modes.includes("dry"));
+    });
+  }
+
   private _onSensorChanged(
     e: CustomEvent<{ key: string; value: string | string[] | number | boolean | null }>,
   ) {
@@ -1302,12 +1465,32 @@ export class RsRoomDetail extends LitElement {
       this._vocThreshold = value as number | null;
     } else if (key === "ventilation_entity") {
       this._ventilationEntity = value as string;
+    } else if (key === "humidity_max") {
+      this._humidityMax = value as number | null;
+    } else if (key === "humidity_min") {
+      this._humidityMin = value as number | null;
+    } else if (key === "dehumidifier_entity") {
+      this._dehumidifierEntity = value as string;
+    } else if (key === "humidifier_entity") {
+      this._humidifierEntity = value as string;
+    } else if (key === "solar_sensor") {
+      this._solarSensor = value as string;
+    } else if (key === "room_fan_entity") {
+      this._roomFanEntity = value as string;
+    } else if (key === "room_fan_mode") {
+      this._roomFanMode = value as RoomFanMode;
+    } else if (key === "ac_dry_enabled") {
+      this._acDryEnabled = value as boolean;
     } else if (key === "window_sensors") {
       this._selectedWindowSensors = new Set(value as string[]);
     } else if (key === "window_open_delay") {
       this._windowOpenDelay = value as number;
     } else if (key === "window_close_delay") {
       this._windowCloseDelay = value as number;
+    } else if (key === "mold_enabled") {
+      this._moldEnabled = value as boolean;
+    } else if (key === "mold_prevention_intensity") {
+      this._moldPreventionIntensity = value as string;
     }
     this._autoSave();
   }

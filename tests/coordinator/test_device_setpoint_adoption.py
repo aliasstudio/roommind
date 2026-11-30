@@ -124,6 +124,21 @@ async def test_own_command_is_not_taken_over(hass, mock_config_entry):
 
 
 @pytest.mark.asyncio
+async def test_own_command_shown_as_sent_then_rounded_by_the_trv_is_not_taken_over(hass, mock_config_entry):
+    """ZHA shows the written 23.9, the TRVZB reports its own 23.5 later (#589)."""
+    coordinator, store, clock = _setup(hass, mock_config_entry, FOLLOW_ROOM)
+    _devices(hass, **{TRV: ("heat", {"temperature": 21.0})})
+    await _cycle(coordinator, clock)
+    coordinator.device_setpoints.note_command(TRV, "set_temperature", {"entity_id": TRV, "temperature": 23.9})
+    _devices(hass, **{TRV: ("heat", {"temperature": 23.9})})
+    await _cycle(coordinator, clock)
+    _devices(hass, **{TRV: ("heat", {"temperature": 23.5})})
+    await _cycle(coordinator, clock)
+    store.async_update_room.assert_not_awaited()
+    assert coordinator.device_setpoints.rounded_to(TRV, "temperature", 23.9) == 23.5
+
+
+@pytest.mark.asyncio
 async def test_ac_remote_moves_the_cool_side(hass, mock_config_entry):
     room_cfg = {
         **FOLLOW_ROOM,
@@ -311,11 +326,34 @@ async def test_fahrenheit_value_and_schedule_end(hass, mock_config_entry):
     await _cycle(coordinator, clock)
     _devices(hass, **{TRV: ("heat", {"temperature": 74.0, "target_temp_step": 1})})
     until = time.time() + 3600
-    with patch("custom_components.roommind.coordinator.override_hold_until", return_value=until):
+    with patch("custom_components.roommind.utils.schedule_utils.override_hold_until", return_value=until):
         await _cycle(coordinator, clock)
     _, override = store.async_update_room.await_args.args
     assert override["override_heat"] == 23.3
     assert override["override_until"] == until
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("duration", "minutes"),
+    [
+        ({"override_duration_mode": "minutes", "override_duration_minutes": 45}, 45),
+        ({"override_duration_mode": "permanent"}, None),
+    ],
+)
+async def test_the_room_override_duration_also_applies_to_the_dial(hass, mock_config_entry, duration, minutes):
+    coordinator, store, clock = _setup(hass, mock_config_entry, {**FOLLOW_ROOM, **duration})
+    _devices(hass, **{TRV: ("heat", {"temperature": 21.0})})
+    await _cycle(coordinator, clock)
+    _devices(hass, **{TRV: ("heat", {"temperature": 23.0})})
+    before = time.time()
+    await _cycle(coordinator, clock)
+    _, override = store.async_update_room.await_args.args
+    assert override["override_heat"] == 23.0
+    if minutes is None:
+        assert override["override_until"] is None
+    else:
+        assert before + minutes * 60 <= override["override_until"] <= time.time() + minutes * 60
 
 
 @pytest.mark.asyncio

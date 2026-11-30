@@ -78,6 +78,7 @@ def _build_device_states(hass: HomeAssistant, devices: list[dict]) -> list[dict[
             "valve_opening_entity": dev.get("valve_opening_entity", ""),
             "valve_closing_entity": dev.get("valve_closing_entity", ""),
             "valve_closing_mode": dev.get("valve_closing_mode", "closing_degree"),
+            "valve_thermostat_off": dev.get("valve_thermostat_off", False),
         }
         if state:
             attrs = state.attributes
@@ -222,6 +223,17 @@ def _build_compressor_state(coordinator: Any) -> dict[str, Any]:
                 entry["action_script"] = group_cfg.action_script
             if state.master_on_since:
                 entry["master_on_for_s"] = round(now - state.master_on_since)
+            entry["min_rooms"] = group_cfg.min_rooms
+            if group_cfg.start_delay_seconds or group_cfg.run_on_seconds:
+                entry["start_delay_s"] = group_cfg.start_delay_seconds
+                entry["run_on_s"] = group_cfg.run_on_seconds
+                pending = cgm.delay_pending(gid)
+                if pending:
+                    entry["delay_pending"] = {"action": pending[0], "left_s": round(pending[1])}
+            if group_cfg.on_temperature is not None or group_cfg.off_temperature is not None:
+                entry["on_temperature"] = group_cfg.on_temperature
+                entry["off_temperature"] = group_cfg.off_temperature
+                entry["off_mode"] = group_cfg.off_mode
         groups[gid] = entry
     return groups
 

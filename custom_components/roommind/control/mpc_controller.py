@@ -52,8 +52,8 @@ from ..const import (
     VALVE_OVERSHOOT_STOP_K,
     VALVE_PROPORTIONAL_BAND_K,
     TargetTemps,
+    async_device_call,
     is_override_active,
-    make_roommind_context,
 )
 from ..managers.heat_source_orchestrator import evaluate_heat_sources, is_orchestrated_ac_heating_blocked
 from ..utils.device_utils import (
@@ -77,17 +77,20 @@ from ..utils.device_utils import (
     get_setpoint_offsets,
     get_trv_eids,
     get_valve_entities,
+    get_valve_off_eids,
     has_reliable_hvac_modes,
 )
 from ..utils.temp_utils import celsius_delta_to_ha, celsius_to_ha_temp
 from .direct_valve import async_release_valve, async_set_valve, clear_valve_cache
-from .mpc_optimizer import MPCOptimizer, MPCPlan, preheat_max_blocks, slow_start_penalty
+from .mpc_optimizer import MPCOptimizer, MPCPlan, preheat_lead_blocks, preheat_max_blocks, slow_start_penalty
 from .residual_heat import get_min_run_blocks, heat_min_run_blocks, mean_rebound
 from .thermal_model import RoomModelManager
 
 if TYPE_CHECKING:
+    from ..managers.device_setpoint_tracker import DeviceSetpointTracker
     from ..managers.head_offset_tracker import HeadOffsetTracker
     from ..managers.heat_source_orchestrator import HeatSourcePlan
+    from ..managers.solar_sensor_manager import RoomSolar
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -143,7 +146,7 @@ _reports_stop: set[str] = set()
 _CALL_SENT = "sent"  # a command went to the device
 _CALL_CONFIRMED = "confirmed"  # nothing sent: the device state or the sent-command cache already holds the value
 _CALL_SKIPPED = "skipped"  # nothing sent: deadband, unsupported mode or handled elsewhere
-_CALL_FAILED = "failed"  # the service call raised
+_CALL_FAILED = "failed"  # the service call raised or timed out
 _COOLING_SIDE_STATES = ("cool", "dry")
 # states that cool only on devices which offer "cool" (a TRV in them is a heating device)
 _COOLING_CAPABLE_STATES = ("heat_cool", "auto")
@@ -449,12 +452,11 @@ async def _send_idle_setpoint(
             _setpoint_override_warned.add(entity_id)
 
     try:
-        await hass.services.async_call(
+        await async_device_call(
+            hass,
             "climate",
             "set_temperature",
             {"entity_id": entity_id, "temperature": setpoint},
-            blocking=True,
-            context=make_roommind_context(),
         )
         _remember_command(entity_id, "set_temperature", {"temperature": setpoint})
     except Exception:  # noqa: BLE001
@@ -469,12 +471,11 @@ async def _send_idle_setpoint(
 
 async def _send_off(hass: HomeAssistant, entity_id: str, *, area_id: str) -> bool:
     try:
-        await hass.services.async_call(
+        await async_device_call(
+            hass,
             "climate",
             "set_hvac_mode",
             {"entity_id": entity_id, "hvac_mode": "off"},
-            blocking=True,
-            context=make_roommind_context(),
         )
     except Exception:  # noqa: BLE001
         _LOGGER.warning(
@@ -708,12 +709,11 @@ async def async_turn_off_climate(
         fallback_temp,
     )
     try:
-        await hass.services.async_call(
+        await async_device_call(
+            hass,
             "climate",
             "set_temperature",
             svc_data,
-            blocking=True,
-            context=make_roommind_context(),
         )
         _remember_command(entity_id, "set_temperature", svc_data)
     except Exception:  # noqa: BLE001
@@ -872,12 +872,11 @@ async def async_idle_device(
             ha_t,
         )
         try:
-            await hass.services.async_call(
+            await async_device_call(
+                hass,
                 "climate",
                 "set_temperature",
                 {"entity_id": entity_id, "temperature": ha_t},
-                blocking=True,
-                context=make_roommind_context(),
             )
             _remember_command(entity_id, "set_temperature", {"temperature": ha_t})
         except Exception:  # noqa: BLE001
@@ -935,12 +934,11 @@ async def async_idle_device(
                 return False
 
     try:
-        await hass.services.async_call(
+        await async_device_call(
+            hass,
             "climate",
             "set_hvac_mode",
             {"entity_id": entity_id, "hvac_mode": "fan_only"},
-            blocking=True,
-            context=make_roommind_context(),
         )
         _remember_command(entity_id, "set_hvac_mode", {"hvac_mode": "fan_only"})
         # The device may have come back to fan_only on another speed than last time
@@ -957,12 +955,11 @@ async def async_idle_device(
 
     if fan_mode is not None:
         try:
-            await hass.services.async_call(
+            await async_device_call(
+                hass,
                 "climate",
                 "set_fan_mode",
                 {"entity_id": entity_id, "fan_mode": fan_mode},
-                blocking=True,
-                context=make_roommind_context(),
             )
             _note_applied(entity_id, "set_fan_mode", {"fan_mode": fan_mode})
         except Exception:  # noqa: BLE001
@@ -974,6 +971,39 @@ async def async_idle_device(
                 exc_info=True,
             )
     return False
+
+
+async def async_climate_command(
+    hass: HomeAssistant, entity_id: str, service: str, data: dict, *, area_id: str = "unknown"
+) -> bool:
+    """Send one climate call as RoomMind and note it in the command cache; False if it failed.
+
+    For managers that drive a device outside ``async_apply`` (AC dry, #440): the cache then
+    knows the device left its idle state, so an IR unit still gets the idle action afterwards.
+    """
+    try:
+        await async_device_call(
+            hass,
+            "climate",
+            service,
+            {"entity_id": entity_id, **data},
+        )
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("Area '%s': climate.%s%s failed on '%s'", area_id, service, data, entity_id, exc_info=True)
+        return False
+    _remember_command(entity_id, service, data)
+    return True
+
+
+def device_setpoint_ha(hass: HomeAssistant, state: Any, celsius: float) -> float:
+    """A room temperature as setpoint in the device's units: snapped to its step, within its limits."""
+    value = celsius_to_ha_temp(hass, celsius)
+    attrs = state.attributes if state is not None else {}
+    value = _snap_to_step(value, _resolve_step(hass, attrs))
+    for limit, pick in (("min_temp", max), ("max_temp", min)):
+        if attrs.get(limit) is not None:
+            value = pick(value, float(attrs[limit]))
+    return value
 
 
 def boost_cap_ha(hass: HomeAssistant, state: Any) -> float | None:
@@ -1544,7 +1574,9 @@ class MPCController:
         target_resolver: Callable[[float], TargetTemps | float] | None = None,
         fan_cap_resolver: Callable[[float], float] | None = None,
         schedule_target_resolver: Callable[[float], TargetTemps] | None = None,
+        preheat_lead: Callable[[float], float | None] | None = None,
         q_solar: float = 0.0,
+        room_solar: RoomSolar | None = None,
         latitude: float = 0.0,
         longitude: float = 0.0,
         cloud_series: list[float | None] | None = None,
@@ -1562,6 +1594,7 @@ class MPCController:
         head_offsets: HeadOffsetTracker | None = None,
         price_level: str | None = None,
         planning_temp: float | None = None,
+        device_setpoints: DeviceSetpointTracker | None = None,
     ) -> None:
         self.hass = hass
         self.room_config = room_config
@@ -1580,12 +1613,16 @@ class MPCController:
         self.has_external_sensor = has_external_sensor
         # Direct valve control needs RoomMind's own room sensor; Managed Mode keeps the TRV's setpoint
         self._valve_eids = self._valve_entities if has_external_sensor else {}
+        # TRVs that take a valve position only while switched off (#537)
+        self._valve_off_eids = get_valve_off_eids(self._devices) & set(self._valve_eids)
         self._model_manager = model_manager
         self._area_id = room_config.get("area_id", "unknown")
         self._target_resolver = target_resolver
         self._fan_cap_resolver = fan_cap_resolver
         # Targets without the electricity price shift (only for rooms following the price)
         self._schedule_target_resolver = schedule_target_resolver
+        # Pre-heat lead (s) a schedule block's ``preheat`` allows at a time; None: the room's switch alone
+        self._preheat_lead = preheat_lead
         self.last_plan: MPCPlan | None = None
         self._peak_temps_unoccupied: list[float] | None = None
         self.q_solar = q_solar
@@ -1610,11 +1647,15 @@ class MPCController:
         self._mode_on_since = mode_on_since
         self._idle_since = idle_since
         self._shading_factor = shading_factor
+        # Sun sensor (#303): its input already sits behind the covers, and forecasts follow its profile
+        self._room_solar = room_solar
+        self._q_solar_shaded = q_solar * shading_factor if room_solar is None else room_solar.q_effective
         self.q_occupancy = q_occupancy
         # AC rebound charge now (residual_heat); None leaves the air/mass term out
         self.q_rebound = q_rebound
         # Learned AC sensor offsets (device reading - room sensor); None leaves setpoints in the room frame
         self._head_offsets = head_offsets
+        self._device_setpoints = device_setpoints
         self._idle_targets: TargetTemps | None = None
         self._force_off = False
         self._fan_overrides: dict[str, str] = {}
@@ -1646,8 +1687,10 @@ class MPCController:
         cw = s.get("comfort_weight", 70)
         self._w_comfort = max(1.0, cw / 10.0)
         self._w_energy = max(1.0, (100 - cw) / 10.0)
+        # With schedule blocks setting ``preheat`` the room's switch comes in per block
+        # through the lead (a block may pre-heat in a room switched off), the slider stays.
         self._preheat_max_blocks = preheat_max_blocks(
-            cw, PLAN_DT_MINUTES, enabled=room_config.get("preheat_enabled", True)
+            cw, PLAN_DT_MINUTES, enabled=preheat_lead is not None or room_config.get("preheat_enabled", True)
         )
         self._approach_rate = min(1.0, APPROACH_RATE_MIN + (1.0 - APPROACH_RATE_MIN) * cw / DEFAULT_COMFORT_WEIGHT)
         self._ac_boost_delta = min(
@@ -1863,7 +1906,7 @@ class MPCController:
             T_out,
             Q_active=0.0,
             dt_minutes=dt_minutes,
-            q_solar=self.q_solar * self._shading_factor,
+            q_solar=self._q_solar_shaded,
             q_residual=self.q_residual,
             q_occupancy=self.q_occupancy,
             q_rebound=None if self.q_rebound is None else mean_rebound(self.q_rebound, False, dt_minutes),
@@ -1910,9 +1953,15 @@ class MPCController:
         schedule_heat_series: list[float] | None = None
         schedule_cool_series: list[float] | None = None
         now = time.time()
+        lead_blocks: list[int | None] | None = None
         if self._target_resolver is not None:
             dt_seconds = PLAN_DT_MINUTES * 60
             raw_targets = [self._target_resolver(now + i * dt_seconds) for i in range(horizon_blocks)]
+            if self._preheat_lead is not None:
+                lead_blocks = [
+                    preheat_lead_blocks(self._preheat_lead(now + i * dt_seconds), PLAN_DT_MINUTES)
+                    for i in range(horizon_blocks)
+                ]
             # Extract separate heat and cool series from TargetTemps
             if raw_targets and isinstance(raw_targets[0], TargetTemps):
                 pairs = cast(list[TargetTemps], raw_targets)
@@ -1986,6 +2035,7 @@ class MPCController:
                 preheat_max_blocks=self._preheat_max_blocks,
                 residual_scale=self._residual_scale,
                 residual_tau=self._residual_tau,
+                preheat_lead_blocks=lead_blocks,
             )
 
             plan = optimizer.optimize(
@@ -2135,7 +2185,7 @@ class MPCController:
             current_temp,
             outdoor_temp,
             target,
-            q_solar=self.q_solar * self._shading_factor,
+            q_solar=self._q_solar_shaded,
             q_residual=self.q_residual,
             q_occupancy=self.q_occupancy,
             rebound_charge=self.q_rebound,
@@ -2147,7 +2197,7 @@ class MPCController:
             current_temp,
             outdoor_temp,
             target,
-            q_solar=self.q_solar * self._shading_factor,
+            q_solar=self._q_solar_shaded,
             q_occupancy=self.q_occupancy,
         )
 
@@ -2333,6 +2383,8 @@ class MPCController:
         )
         # MPC uses unshaded solar to avoid oscillation feedback loop:
         # covers deployed → low solar prediction → retract → high solar → deploy
+        if self._room_solar is not None:
+            return self._room_solar.scale(series, time.time(), PLAN_DT_MINUTES)
         return series
 
     @property
@@ -2674,6 +2726,8 @@ class MPCController:
                             t = min(trv_heat_boost, t)
                         else:
                             t = trv_heat_boost if self.has_external_sensor else effective_target
+                        if await self._async_drive_valve_only(cmd.entity_id, cmd.power_fraction, effective_target):
+                            continue
                         ha_t = self._heating_setpoint_ha(cmd.entity_id, t, effective_target, direct_target)
                         await self._call("set_hvac_mode", {"entity_id": cmd.entity_id, "hvac_mode": "heat"})
                         await self._async_drive_valve(cmd.entity_id, cmd.power_fraction, effective_target)
@@ -2774,6 +2828,8 @@ class MPCController:
                         release_setback=self._group_conflicts(eid),
                     )
                     await self._async_release_valve(eid)
+                    continue
+                if await self._async_drive_valve_only(eid, power_fraction, effective_target):
                     continue
                 ha_t = self._heating_setpoint_ha(eid, trv_target, effective_target, direct_target)
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": "heat"})
@@ -3028,7 +3084,20 @@ class MPCController:
                 area_id=self._area_id,
                 target=target,
                 idle_opening=valve.idle_opening,
+                thermostat_off=eid in self._valve_off_eids,
             )
+
+    async def _async_drive_valve_only(self, eid: str, power_fraction: float, target: float) -> bool:
+        """Heat through the valve alone, for a TRV that takes a position only while off (#537).
+
+        The TRV is switched off first and gets no setpoint: in ``heat`` it refuses the
+        write. False for every other TRV, the caller then heats it the usual way.
+        """
+        if eid not in self._valve_off_eids:
+            return False
+        await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": "off"})
+        await self._async_drive_valve(eid, power_fraction, target)
+        return True
 
     async def _async_hold_valve(self, eid: str, targets: TargetTemps) -> bool:
         """Compressor min-run hold of a TRV with direct valve control: the minimum opening.
@@ -3049,6 +3118,7 @@ class MPCController:
             target=targets.heat,
             urgent=True,
             idle_opening=valve.idle_opening,
+            thermostat_off=eid in self._valve_off_eids,
         )
         return True
 
@@ -3299,6 +3369,17 @@ class MPCController:
             return None
         offset = self._direct_offsets.get(eid, 0.0) if self.has_external_sensor else 0.0
         return celsius_to_ha_temp(self.hass, effective_target + offset)
+
+    def _keeps_rounded(self, eid: str | None, desired: Any, current: Any) -> bool:
+        """True when the device answered this very setpoint with *current*, its own rounding (#589).
+
+        A TRV without a reported step keeps 23.9 as 23.5; sending 23.9 again would only
+        repeat that, every cycle, on a battery device.
+        """
+        if self._device_setpoints is None or not eid:
+            return False
+        kept = self._device_setpoints.rounded_to(eid, "temperature", float(desired))
+        return kept is not None and round(kept, 1) == round(float(current), 1)
 
     def _head_offset(self, eid: str, intent: str) -> float:
         """Learned offset (K) of an AC's own sensor from the room sensor in state *intent*.
@@ -3704,7 +3785,7 @@ class MPCController:
                             ha_deadband = celsius_delta_to_ha(self.hass, deadband)
                             if abs(float(current) - float(desired)) < ha_deadband:
                                 skip = True
-                        elif round(current, 1) == round(desired, 1):
+                        elif round(current, 1) == round(desired, 1) or self._keeps_rounded(eid, desired, current):
                             skip = confirmed = True
 
         # Fallback: check sent-command cache (for IR devices without state feedback).
@@ -3763,13 +3844,7 @@ class MPCController:
             or (previous is not None and previous.get("service") == "set_hvac_mode")
         )
         try:
-            await self.hass.services.async_call(
-                "climate",
-                service,
-                data,
-                blocking=True,
-                context=make_roommind_context(),
-            )
+            await async_device_call(self.hass, "climate", service, data)
             if eid:
                 _remember_command(eid, service, data)
                 if self._idle_targets is not None:

@@ -10,7 +10,7 @@ Per-room thermal model (Extended Kalman Filter) that learns your home's heating/
 
 ### Pre-heating and pre-cooling
 
-Before a warmer schedule block the room starts heating early enough to be warm when the block begins; rooms with an AC likewise start cooling before a cooler block. The lead is limited by the `Priority` slider in the settings and can be switched off per room ("Pre-heat before schedule blocks"). The room page and the room card show a running pre-heat with its target and start.
+Before a warmer schedule block the room starts heating early enough to be warm when the block begins; rooms with an AC likewise start cooling before a cooler block. The lead is limited by the `Priority` slider in the settings and can be switched off per room ("Pre-heat before schedule blocks"). A schedule block can switch it on or off or limit its lead, in the schedule editor or with `preheat` in its data, see [Per schedule block](control-and-devices.md#per-schedule-block). The room page and the room card show a running pre-heat with its target and start.
 
 ### Radiator afterglow
 
@@ -28,6 +28,8 @@ TRVs that expose their valve opening as `number` entities (e.g. SONOFF TRVZB) ar
 
 Estimates solar irradiance from sun position and weather data. The model learns each room's solar response and reduces unnecessary heating.
 
+Optionally, a room gets its own sun sensor (irradiance in W/m², illuminance in lx or a percentage, inside behind the window or outside). RoomMind learns the sensor's scale over the first two days with sun and uses the weather data until then. Afterwards the reading is the room's solar gain, and RoomMind learns from it when the sun reaches the room (orientation, trees, neighbouring buildings) for its forecasts and the covers. A sensor behind a cover is recognized, so the shading is not counted twice. Without a reading the room falls back to the weather data.
+
 ## Schedules and targets
 
 ### Schedules
@@ -40,15 +42,15 @@ Independent comfort and eco temperatures for heating and cooling in auto mode, c
 
 ### Manual override
 
-Boost, eco, or custom temperature with configurable duration and instant UI feedback.
+Boost, eco, or custom temperature with configurable duration and instant UI feedback. How long a temperature set on the room climate entity holds (until the next schedule change, a fixed time or until changed back) is set per room, see [Room climate entity](../README.md#room-climate-entity). Automations set an override with its own end (a duration, a point in time or the next schedule change) through the `roommind.set_override` action.
 
 ### Changes made on the device
 
-Per room, optional (in the schedule settings). A temperature set on the TRV dial or the AC remote becomes the room target until the next schedule change, instead of being replaced by RoomMind. Needs devices that report their setpoint to Home Assistant; leave it off for devices that run their own schedule or are changed by automations, since RoomMind cannot tell those changes from a hand on the dial.
+Per room, optional (in the schedule settings). A temperature set on the TRV dial or the AC remote becomes the room target for the room's override duration (by default until the next schedule change), instead of being replaced by RoomMind. Needs devices that report their setpoint to Home Assistant; leave it off for devices that run their own schedule or are changed by automations, since RoomMind cannot tell those changes from a hand on the dial.
 
 ### Presence
 
-Link `person.*`, `device_tracker.*`, `binary_sensor.*`, or `input_boolean.*` entities globally or per room. Eco temperature is used when all assigned persons are away. Rooms can opt out of presence detection to always follow their schedule.
+Link `person.*`, `device_tracker.*`, `binary_sensor.*`, or `input_boolean.*` entities globally or per room. When all assigned persons are away, a room goes to its eco temperature, switches its devices off, or uses its own away temperature, as set under presence. The away temperature is set per room next to comfort and eco and follows eco until you set it. It never asks for more heating or cooling than the schedule does at that moment: leaving during an 18 °C night with an away temperature of 19 °C keeps 18 °C. Rooms can opt out of presence detection to always follow their schedule. What happens to a temporary temperature when everyone leaves is a global choice: it keeps applying (default), it pauses while nobody is home, or it ends once the house has been empty for 10 minutes. "End" only ends a temperature that was set while someone was home or that saw someone come home, so one set from away to pre-heat survives; coming home never ends it. An unknown or unavailable tracker counts as home.
 
 ### Eco when the room is empty
 
@@ -66,7 +68,13 @@ Rooms with both TRVs and ACs automatically route heating demand to the most effi
 
 ### Shared system: boiler or outdoor unit (compressor groups)
 
-Settings > Shared system (boiler, outdoor unit). Define groups of climate devices sharing a boiler or an outdoor compressor. A main device (gas boiler, heat pump outdoor unit, main switch of a ducted system) is switched on as soon as a room in the group wants to heat or cool, and off when all rooms are idle. Enforces minimum run and off times to prevent short-cycling. Until `min_run_minutes` has elapsed, a device keeps its last active setpoint, including a boost setpoint, so the room can overshoot its target further than without protection. A target that changes on purpose in the meantime (override, vacation, schedule off, presence) is passed on to the device right away (a device with a single heat/cool setpoint only when that cannot push the room the wrong way).
+Settings > Shared system (boiler, outdoor unit). Define groups of climate devices sharing a boiler or an outdoor compressor. A main device (gas boiler, heat pump outdoor unit, main switch of a ducted system) is switched on as soon as a room in the group wants to heat or cool, and off when all rooms are idle. The main device can be a thermostat (`climate`, it gets heat, cool or off) or a `switch` / `input_boolean` (turned on and off). Per group you can also set:
+
+- **Rooms needed:** the main device runs only while at least this many rooms of the group want to heat (or cool). A single room then opens its own valve but does not start the boiler alone, and its model learns that time as a room without heat. Never more than the group's rooms with climate control on. Rooms needed and the delays apply to cooling too.
+- **Start delay and run-on** (seconds): demand must hold for the start delay before the main device switches on, and it keeps running for the run-on after demand drops. Demand that drops or returns within the wait switches nothing. Both run to the second, alongside the minimum run and off times (whichever ends later).
+- **On and off temperature** (thermostat only): the setpoint it gets when heating and when switched off (e.g. a boiler's flow temperature), kept within the thermostat's own range. The off temperature needs an on temperature. A thermostat that can also cool keeps its heat mode only after it last heated, otherwise it is switched off; after cooling it gets no off temperature. `When switching off` decides whether it is switched off or keeps its heat mode at the off temperature. A thermostat switched by hand is set back on the next cycle.
+
+Enforces minimum run and off times to prevent short-cycling. Until `min_run_minutes` has elapsed, a device keeps its last active setpoint, including a boost setpoint, so the room can overshoot its target further than without protection. A target that changes on purpose in the meantime (override, vacation, schedule off, presence) is passed on to the device right away (a device with a single heat/cool setpoint only when that cannot push the room the wrong way).
 
 ### Idle modes
 
@@ -98,7 +106,7 @@ Smart cover deployment based on predicted solar overheating. Includes night clos
 
 ### Mold risk
 
-Surface humidity estimation using the DIN 4108-2 method. Configurable notifications and automatic temperature raise to prevent mold growth.
+Surface humidity estimation using the DIN 4108-2 method. Configurable notifications and automatic temperature raise to prevent mold growth. Each room can switch mold protection off or use its own prevention intensity (sensor settings of the room, humidity section).
 
 ### Air quality (CO₂/VOC)
 
