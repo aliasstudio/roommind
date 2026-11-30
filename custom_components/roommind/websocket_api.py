@@ -302,6 +302,7 @@ _ROOM_SAVE_FIELDS = (
     "voc_threshold",
     "ventilation_entity",
     "humidity_max",
+    "humidity_dry_stop",
     "humidity_min",
     "dehumidifier_entity",
     "humidifier_entity",
@@ -377,9 +378,6 @@ _SETTINGS_SAVE_FIELDS = (
     "mold_prevention_intensity",
     "mold_prevention_notify_enabled",
     "mold_prevention_notify_targets",
-    "dehumidify_enabled",
-    "dehumidify_humidity_threshold",
-    "dehumidify_stop_threshold",
     "room_order",
     "group_by_floor",
     "floor_order",
@@ -673,7 +671,6 @@ async def websocket_list_rooms(
                     vol.Optional("heat_warmup_swing_mode", default=""): str,
                     vol.Optional("setpoint_mode", default="proportional"): vol.In(SETPOINT_MODES),
                     vol.Optional("cool_setpoint_floor", default=None): vol.Any(None, "", vol.Coerce(float)),
-                    vol.Optional("dehumidify_target", default=None): vol.Any(None, "", vol.Coerce(float)),
                     # No default: devices without it keep their stored form (#255)
                     vol.Optional("setback_auto_off"): bool,
                     vol.Optional("setpoint_offset", default=0.0): vol.All(
@@ -766,6 +763,7 @@ async def websocket_list_rooms(
         vol.Optional("ventilation_entity"): vol.Any(
             "", vol.All(str, vol.Match(rf"^({'|'.join(VENTILATION_DOMAINS)})\.[a-z0-9_]+$"))
         ),
+        vol.Optional("humidity_dry_stop"): vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0, max=99))),
         vol.Optional("humidity_max"): vol.Any(
             None, vol.All(vol.Coerce(float), vol.Range(min=MIN_HUMIDITY_MAX, max=MAX_HUMIDITY_MAX))
         ),
@@ -1167,9 +1165,6 @@ async def websocket_get_settings(
                 vol.Optional("notify_when", default="always"): vol.In(["always", "home_only"]),
             }
         ],
-        vol.Optional("dehumidify_enabled"): bool,
-        vol.Optional("dehumidify_humidity_threshold"): vol.All(vol.Coerce(float), vol.Range(min=30, max=95)),
-        vol.Optional("dehumidify_stop_threshold"): vol.All(vol.Coerce(float), vol.Range(min=25, max=90)),
         vol.Optional("mold_prevention_enabled"): bool,
         vol.Optional("mold_prevention_intensity"): vol.In(["light", "medium", "strong"]),
         vol.Optional("mold_prevention_notify_enabled"): bool,

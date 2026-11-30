@@ -14,8 +14,6 @@ from ..const import (
     CLIMATE_MODE_COOL_ONLY,
     DEFAULT_COMFORT_COOL,
     DEFAULT_COMFORT_HEAT,
-    DEFAULT_DEHUMIDIFY_HUMIDITY_THRESHOLD,
-    DEFAULT_DEHUMIDIFY_STOP_THRESHOLD,
     DEFAULT_ECO_COOL,
     DEFAULT_ECO_HEAT,
     DEFAULT_HEATING_SEASON,
@@ -36,6 +34,7 @@ from ..control.mpc_controller import (
 from ..control.residual_heat import afterglow_rise_k, get_min_run_blocks, residual_tau
 from ..control.solar import compute_q_solar_norm
 from ..control.thermal_model import ThermalEKF
+from ..managers.humidity_manager import humidity_stop_threshold
 from ..utils.history_store import MODEL_INPUT_FIELDS
 from ..utils.price_utils import PriceSignal
 from .analytics_stats import compute_period_stats, compute_rhythm, rhythm_window
@@ -589,20 +588,19 @@ async def build_analytics_data(
             }
         )
 
+    humidity_max = room_config.get("humidity_max")
     return {
         "detail": detail,
         "history": history,
         "model": model_info,
         "forecast": forecast,
         "dehumidify": {
-            "enabled": bool(settings.get("dehumidify_enabled", False)),
-            "threshold": settings.get(
-                "dehumidify_humidity_threshold",
-                DEFAULT_DEHUMIDIFY_HUMIDITY_THRESHOLD,
-            ),
-            "stop": settings.get(
-                "dehumidify_stop_threshold",
-                DEFAULT_DEHUMIDIFY_STOP_THRESHOLD,
+            "enabled": humidity_max is not None and room_config.get("ac_dry_enabled", True),
+            "threshold": humidity_max,
+            "stop": (
+                humidity_stop_threshold(humidity_max, room_config.get("humidity_dry_stop"))
+                if humidity_max is not None
+                else None
             ),
         },
         "stats": stats,

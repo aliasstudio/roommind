@@ -164,9 +164,6 @@ const SETTINGS: [keyof GlobalSettings, SettingSync][] = [
   ["fan_full_band", plain("fanFullBand", 1)],
   ["effectiveness_watchdog_enabled", plain("effectivenessWatchdogEnabled", true)],
   ["effectiveness_watchdog_excluded_rooms", plain("effectivenessWatchdogExcludedRooms", [])],
-  ["dehumidify_enabled", plain("dehumidifyEnabled", false)],
-  ["dehumidify_humidity_threshold", plain("dehumidifyThreshold", 60)],
-  ["dehumidify_stop_threshold", plain("dehumidifyStopThreshold", 55)],
   ["mold_detection_enabled", plain("moldDetectionEnabled", false)],
   ["mold_humidity_threshold", plain("moldHumidityThreshold", 70)],
   ["mold_f_rsi", plain("moldFRsi", 0.8)],
@@ -250,9 +247,6 @@ export class RsSettings extends LitElement {
   @state() private _fanFullBand = 1;
   @state() private _effectivenessWatchdogEnabled = true;
   @state() private _effectivenessWatchdogExcludedRooms: string[] = [];
-  @state() private _dehumidifyEnabled = false;
-  @state() private _dehumidifyThreshold = 60;
-  @state() private _dehumidifyStopThreshold = 55;
   @state() private _loaded = false;
   // A failed load must not render the forms: the next full-payload save would write defaults.
   @state() private _loadFailed = false;
@@ -578,9 +572,6 @@ export class RsSettings extends LitElement {
           .moldSustainedMinutes=${this._moldSustainedMinutes}
           .moldPreventionEnabled=${this._moldPreventionEnabled}
           .moldPreventionIntensity=${this._moldPreventionIntensity}
-          .dehumidifyEnabled=${this._dehumidifyEnabled}
-          .dehumidifyThreshold=${this._dehumidifyThreshold}
-          .dehumidifyStopThreshold=${this._dehumidifyStopThreshold}
           @setting-changed=${this._onSettingChanged}
         ></rs-settings-mold>`;
       case "notifications":

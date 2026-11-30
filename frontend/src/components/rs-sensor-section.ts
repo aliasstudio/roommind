@@ -107,6 +107,7 @@ export class RsSensorSection extends LitElement {
   @property({ type: String }) public ventilationEntity = "";
   /** Humidity limits in % RH, null = that side not regulated (#518, #526). */
   @property({ attribute: false }) public humidityMax: number | null = null;
+  @property({ attribute: false }) public humidityDryStop: number | null = null;
   @property({ attribute: false }) public humidityMin: number | null = null;
   @property({ type: String }) public dehumidifierEntity = "";
   @property({ type: String }) public humidifierEntity = "";
@@ -1157,6 +1158,21 @@ export class RsSensorSection extends LitElement {
                 .value=${this.humidityMax}
                 @value-changed=${(e: CustomEvent<{ value: number }>) =>
                   this._fireSensorChanged("humidity_max", e.detail.value)}
+              ></rs-number-field>`
+            : nothing
+        }
+        ${
+          high
+            ? html`<rs-number-field
+                .label=${localize("sensors.humidity_dry_stop", l)}
+                .info=${localize("sensors.humidity_dry_stop_info", l)}
+                suffix="%"
+                allow-empty
+                .min=${0}
+                .max=${(this.humidityMax ?? 100) - 1}
+                .value=${this.humidityDryStop}
+                @value-changed=${(e: CustomEvent<{ value: number | null }>) =>
+                  this._fireSensorChanged("humidity_dry_stop", e.detail.value)}
               ></rs-number-field>`
             : nothing
         }

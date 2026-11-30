@@ -119,6 +119,7 @@ const ROOM_FIELDS: [string, RoomFieldSync][] = [
   ["voc_threshold", plain("_vocThreshold", (c) => c?.voc_threshold ?? null)],
   ["ventilation_entity", plain("_ventilationEntity", (c) => c?.ventilation_entity ?? "")],
   ["humidity_max", plain("_humidityMax", (c) => c?.humidity_max ?? null)],
+  ["humidity_dry_stop", plain("_humidityDryStop", (c) => c?.humidity_dry_stop ?? null)],
   ["humidity_min", plain("_humidityMin", (c) => c?.humidity_min ?? null)],
   ["dehumidifier_entity", plain("_dehumidifierEntity", (c) => c?.dehumidifier_entity ?? "")],
   ["humidifier_entity", plain("_humidifierEntity", (c) => c?.humidifier_entity ?? "")],
@@ -297,6 +298,7 @@ export class RsRoomDetail extends LitElement {
   @state() private _vocThreshold: number | null = null;
   @state() private _ventilationEntity = "";
   @state() private _humidityMax: number | null = null;
+  @state() private _humidityDryStop: number | null = null;
   @state() private _humidityMin: number | null = null;
   @state() private _dehumidifierEntity = "";
   @state() private _humidifierEntity = "";
@@ -851,6 +853,7 @@ export class RsRoomDetail extends LitElement {
         .vocThreshold=${this._vocThreshold}
         .ventilationEntity=${this._ventilationEntity}
         .humidityMax=${this._humidityMax}
+            .humidityDryStop=${this._humidityDryStop}
         .humidityMin=${this._humidityMin}
         .dehumidifierEntity=${this._dehumidifierEntity}
         .humidifierEntity=${this._humidifierEntity}
@@ -1121,6 +1124,7 @@ export class RsRoomDetail extends LitElement {
             .vocThreshold=${this._vocThreshold}
             .ventilationEntity=${this._ventilationEntity}
             .humidityMax=${this._humidityMax}
+            .humidityDryStop=${this._humidityDryStop}
             .humidityMin=${this._humidityMin}
             .dehumidifierEntity=${this._dehumidifierEntity}
             .humidifierEntity=${this._humidifierEntity}
@@ -1467,6 +1471,8 @@ export class RsRoomDetail extends LitElement {
       this._ventilationEntity = value as string;
     } else if (key === "humidity_max") {
       this._humidityMax = value as number | null;
+    } else if (key === "humidity_dry_stop") {
+      this._humidityDryStop = value as number | null;
     } else if (key === "humidity_min") {
       this._humidityMin = value as number | null;
     } else if (key === "dehumidifier_entity") {

@@ -112,7 +112,6 @@ from .managers.compressor_group_manager import (
     resolve_master_action,
 )
 from .managers.cover_orchestrator import CoverOrchestrator, CoverResult
-from .managers.dehumidify_manager import DehumidifyManager
 from .managers.device_setpoint_tracker import DeviceSetpointTracker
 from .managers.effectiveness_watchdog import EffectivenessWatchdog, WatchdogVerdict
 from .managers.ekf_training_manager import EkfTrainingManager
@@ -153,7 +152,6 @@ from .utils.device_utils import (
     get_all_entity_ids,
     get_coil_dry_config,
     get_cool_setpoint_floor,
-    get_dehumidify_target,
     get_direct_setpoint_eids,
     get_fan_control,
     get_idle_action,
@@ -373,7 +371,6 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         # Mold risk tracking
         self._mold_manager = MoldManager(hass)
         # Active dehumidification (AC dry mode)
-        self._dehumidify_manager = DehumidifyManager(hass)
         self._price_manager = PriceManager(hass)
         # Residual heat tracking (heating → idle transition)
         self._residual_tracker = ResidualHeatTracker()
@@ -1271,27 +1268,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             area_id, room, current_temp, current_humidity, room_mold_settings(room, settings)
         )
 
-        # --- Active dehumidification (AC dry mode) ---
-        # Independent of mold prevention above and evaluated before control:
-        # while drying, the room is withheld from the MPC command cycle.
-        dry_ac_eids = [
-            eid
-            for eid in get_ac_eids(room.get("devices", []))
-            if "dry" not in self._compressor_manager.conflicting_modes(eid)
-        ]
-        dehumidifying = self._dehumidify_manager.evaluate(
-            area_id,
-            settings,
-            current_humidity,
-            dry_ac_eids,
-        ).active
-
-        # Turbo override: the user asked for flat-out cooling, so Dry mode (which
-        # owns the AC while it runs) must hand the unit back.
         turbo = is_turbo_active(room)
-        if turbo and dehumidifying:
-            self._dehumidify_manager.remove_room(area_id)
-            dehumidifying = False
 
         # Load schedule blocks once — used for both target temp resolution and MPC lookahead.
         from .utils.schedule_utils import (
@@ -1300,6 +1277,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             make_preheat_lead_resolver,
             make_target_resolver,
             resolve_active_schedule_blocks,
+            resolve_schedule_dehumidify_off,
         )
 
         schedule_blocks, schedule_entity_id = await resolve_active_schedule_blocks(
@@ -1311,17 +1289,6 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         # schedule is loaded, so a typo in a deselected schedule surfaces once
         # that schedule is picked.
         schedule_temp_warnings = find_rejected_block_temps(schedule_blocks, partial(ha_temp_to_celsius, self.hass))
-
-        # A schedule slot can turn dehumidification off (``dehumidify: false``),
-        # e.g. overnight — hand the room back to normal climate control instead
-        # of running Dry, which overcools.  Cooling then handles humidity only
-        # as a byproduct while it runs; the two never fight for the compressor.
-        if dehumidifying:
-            from .utils.schedule_utils import resolve_schedule_dehumidify_off
-
-            if resolve_schedule_dehumidify_off(schedule_blocks, time.time()):
-                self._dehumidify_manager.remove_room(area_id)
-                dehumidifying = False
 
         # Determine dual heat/cool target temperatures
         # Returns TargetTemps(heat, cool). None values mean "force off".
@@ -1564,13 +1531,6 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 room.get("window_close_delay", 0),
             )
         if window_open or window_pending:
-            mode = MODE_IDLE
-            power_fraction = 0.0
-
-        # Dehumidification owns the AC while it runs: the MPC's heat/cool/idle
-        # intent has no meaning in dry mode, so drop it rather than let it race
-        # the dry command.
-        if dehumidifying:
             mode = MODE_IDLE
             power_fraction = 0.0
 
@@ -1884,7 +1844,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             climate_active=climate_active,
             waiting_for_data=waiting_for_data,
             window_open=window_open,
-            force_off=force_off or dehumidifying or turbo,
+            force_off=force_off or turbo or resolve_schedule_dehumidify_off(schedule_blocks, time.time()),
             current_temp=current_temp,
             compressor_forced_on=compressor_forced_on,
             blocked_eids=cycling_eids | coil_dry.controlled_eids,
@@ -1942,63 +1902,35 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 turbo=turbo,
             )
             ac_cool_floors = self._resolve_ac_cool_floors(room, fan_overrides, device_min_temp)
-            if dehumidifying:
-                # Dry mode + the scheduled target.  The cool target is
-                # preferred: drying is a warm-season job, and only the heat
-                # target carries the mold prevention delta, which has nothing
-                # to do with this.
-                dry_target = targets.cool if targets.cool is not None else targets.heat
-                # Cap the dry-mode fan to the effective fan_max_mode (schedule
-                # slot wins over device config).  On Auto the AC blows hard and
-                # feels cold; the ceiling keeps drying quiet and gentle.
-                _dh_devices = room.get("devices", [])
-                dry_fan_caps: dict[str, str] = {}
-                dry_targets: dict[str, float] = {}
-                for _eid in dry_ac_eids:
-                    _, _, _max_label = get_fan_control(_dh_devices, _eid)
-                    _cap = (schedule_fan or {}).get("fan_max_mode", _max_label)
-                    if _cap:
-                        dry_fan_caps[_eid] = _cap
-                    _target_override = get_dehumidify_target(_dh_devices, _eid)
-                    if _target_override is not None:
-                        dry_targets[_eid] = _target_override
-                await self._dehumidify_manager.async_apply(
-                    area_id,
-                    dry_ac_eids,
-                    dry_target,
-                    dry_fan_caps or None,
-                    dry_targets or None,
+            try:
+                await controller.async_apply(
+                    mode,
+                    targets,
+                    power_fraction=power_fraction,
+                    current_temp=current_temp,
+                    exclude_eids=cycling_eids | coil_dry.controlled_eids | ac_dry.excluded_eids,
+                    heating_boost_target=device_max_temp,
+                    ac_heating_boost_target=ac_device_max_temp,
+                    cooling_boost_target=device_min_temp,
+                    heat_source_plan=heat_source_plan,
+                    compressor_forced_on=compressor_forced_on or None,
+                    compressor_forced_off=compressor_forced_off or None,
+                    compressor_conflicting_modes=compressor_conflicting_modes or None,
+                    compressor_group_modes=compressor_group_modes or None,
+                    force_off=force_off,
+                    fan_overrides=fan_overrides or None,
+                    ac_cool_floors=ac_cool_floors or None,
                 )
-            else:
-                try:
-                    await controller.async_apply(
-                        mode,
-                        targets,
-                        power_fraction=power_fraction,
-                        current_temp=current_temp,
-                        exclude_eids=cycling_eids | coil_dry.controlled_eids | ac_dry.excluded_eids,
-                        heating_boost_target=device_max_temp,
-                        ac_heating_boost_target=ac_device_max_temp,
-                        cooling_boost_target=device_min_temp,
-                        heat_source_plan=heat_source_plan,
-                        compressor_forced_on=compressor_forced_on or None,
-                        compressor_forced_off=compressor_forced_off or None,
-                        compressor_conflicting_modes=compressor_conflicting_modes or None,
-                        compressor_group_modes=compressor_group_modes or None,
-                        force_off=force_off,
-                        fan_overrides=fan_overrides or None,
-                        ac_cool_floors=ac_cool_floors or None,
-                    )
-                    await controller.async_apply_swing_modes(
-                        resolve_schedule_swing(schedule_blocks, time.time()),
-                        cycling_eids | coil_dry.controlled_eids | ac_dry.excluded_eids,
-                    )
-                except Exception:  # noqa: BLE001
-                    _LOGGER.warning(
-                        "Room '%s': climate service call failed",
-                        area_id,
-                        exc_info=True,
-                    )
+                await controller.async_apply_swing_modes(
+                    resolve_schedule_swing(schedule_blocks, time.time()),
+                    cycling_eids | coil_dry.controlled_eids | ac_dry.excluded_eids,
+                )
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning(
+                    "Room '%s': climate service call failed",
+                    area_id,
+                    exc_info=True,
+                )
             # Update compressor group member states (always, even after failed apply)
             for eid in all_device_eids:
                 if self._compressor_manager.get_group_for_entity(eid) is None:
@@ -2026,9 +1958,6 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                         or bool(held_off_opening(eid))
                     )
                     self._compressor_manager.update_member(eid, actually_on)
-                elif dehumidifying and eid in dry_ac_eids:
-                    # Drying runs the compressor even though mode reads idle.
-                    self._compressor_manager.update_member(eid, True)
                 elif eid in coil_dry.compressor_active_eids or eid in ac_dry.drying_eids:
                     # coil_dry_mode="dry" and dry for humidity really run the compressor
                     self._compressor_manager.update_member(eid, True)
@@ -2105,7 +2034,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             power_fraction=power_fraction,
             window_open=window_open,
             raw_open=raw_open,
-            dehumidifying=dehumidifying,
+            dehumidifying=ac_dry.active,
             q_residual=q_residual,
             shading_factor=shading_factor,
             room_solar=room_solar,
@@ -2165,7 +2094,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             mold_surface_temp=mold_surface_temp,
             mold_prevention_active_room=mold_prevention_active_room,
             mold_prevention_temp_delta=mold_prevention_temp_delta,
-            dehumidifying=dehumidifying,
+            dehumidifying=ac_dry.active,
             target_reason=target_reason,
             mold_boost=mold_boost,
             price_shift=price_shift,
@@ -3705,7 +3634,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             or bool(self._ac_dry.running_eids(area_id))
         ):
             assume = HUMIDITY_HIGH
-        level = self._humidity.evaluate(area_id, current_humidity, low, high, time.time(), assume=assume)
+        level = self._humidity.evaluate(
+            area_id, current_humidity, low, high, time.time(), assume=assume, dry_stop=room.get("humidity_dry_stop")
+        )
         result["humidity_high"] = level == HUMIDITY_HIGH
         result["humidity_low"] = level == HUMIDITY_LOW
         controlled = control_active and room.get("climate_control_enabled", True)
@@ -4058,7 +3989,6 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         self._residual_learner.remove_room(area_id)
         self._rebound_tracker.remove_room(area_id)
         self._cover_orchestrator.remove_room(area_id)
-        self._dehumidify_manager.remove_room(area_id)
         self._entity_areas.discard(area_id)
         self._mode_on_since.pop(area_id, None)
         self._idle_since.pop(area_id, None)

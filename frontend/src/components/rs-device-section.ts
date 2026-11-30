@@ -1156,17 +1156,15 @@ export class RsDeviceSection extends LitElement {
     </div>`;
   }
 
-  /** Both setpoints steer the room sensor's target, so they need one. */
   private _renderAcSetpointGroup(device: DeviceConfig) {
     const l = this.hass.language;
     const id = device.entity_id;
     const attributes = this.hass.states[id]?.attributes;
     const hasCoolFloor = (device.setpoint_mode ?? "proportional") === "proportional";
-    const hasDryTarget = ((attributes?.hvac_modes ?? []) as string[]).includes("dry");
-    if (!hasCoolFloor && !hasDryTarget) return nothing;
+    if (!hasCoolFloor) return nothing;
     const limit = (value: unknown, fallback: number) =>
       typeof value === "number" ? toCelsius(value, this.hass) : fallback;
-    const setpointField = (key: "cool_setpoint_floor" | "dehumidify_target") =>
+    const setpointField = (key: "cool_setpoint_floor") =>
       html`<rs-number-field
         .hass=${this.hass}
         kind="temperature"
@@ -1182,7 +1180,6 @@ export class RsDeviceSection extends LitElement {
     return html`<div class="group">
       <h4 class="group-title">${localize("devices.group_ac_setpoints", l)}</h4>
       ${hasCoolFloor ? setpointField("cool_setpoint_floor") : nothing}
-      ${hasDryTarget ? setpointField("dehumidify_target") : nothing}
     </div>`;
   }
 

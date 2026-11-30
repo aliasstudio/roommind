@@ -156,7 +156,6 @@ export interface DeviceConfig {
   has_heat_warmup_swing?: boolean; // ac: hold heat_warmup_swing_mode during the initial heating warm-up
   heat_warmup_swing_mode?: string; // ac: warm-up louver position
   cool_setpoint_floor?: number | null; // ac: warmest cooling setpoint at min airflow, °C (null = device min)
-  dehumidify_target?: number | null; // ac: dry-mode setpoint, °C (null = the room's cool target)
 }
 
 export type ConflictResolution =
@@ -217,6 +216,7 @@ export interface RoomConfig {
   ventilation_entity?: string;
   /** % RH; null = not regulated. Too humid from max on, too dry from min on (#518, #526). */
   humidity_max?: number | null;
+  humidity_dry_stop?: number | null;
   humidity_min?: number | null;
   /** humidifier.*, switch.* or input_boolean.* RoomMind runs past the limits. */
   dehumidifier_entity?: string;
@@ -335,9 +335,6 @@ export interface GlobalSettings {
   fan_full_band?: number;
   effectiveness_watchdog_enabled?: boolean;
   effectiveness_watchdog_excluded_rooms?: string[];
-  dehumidify_enabled?: boolean;
-  dehumidify_humidity_threshold?: number;
-  dehumidify_stop_threshold?: number;
   mold_detection_enabled?: boolean;
   mold_humidity_threshold?: number;
   mold_f_rsi?: number;

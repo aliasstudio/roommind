@@ -45,7 +45,13 @@ def humidity_regulated(room: dict) -> bool:
     )
 
 
-def next_humidity_level(previous: str | None, value: float | None, low: float | None, high: float | None) -> str | None:
+def humidity_stop_threshold(high: float, dry_stop: float | None) -> float:
+    return dry_stop if dry_stop is not None and 0 <= dry_stop < high else max(0.0, high - HUMIDITY_HYSTERESIS)
+
+
+def next_humidity_level(
+    previous: str | None, value: float | None, low: float | None, high: float | None, *, dry_stop: float | None = None
+) -> str | None:
     """Too humid from the upper limit on, too dry from the lower one; fine again past the hysteresis."""
     if value is None:
         if (previous == HUMIDITY_HIGH and high is None) or (previous == HUMIDITY_LOW and low is None):
@@ -55,8 +61,9 @@ def next_humidity_level(previous: str | None, value: float | None, low: float | 
         return HUMIDITY_HIGH
     if low is not None and value <= low:
         return HUMIDITY_LOW
-    if previous == HUMIDITY_HIGH and high is not None and value > high - HUMIDITY_HYSTERESIS:
-        return HUMIDITY_HIGH
+    if previous == HUMIDITY_HIGH and high is not None:
+        if value > humidity_stop_threshold(high, dry_stop):
+            return HUMIDITY_HIGH
     if previous == HUMIDITY_LOW and low is not None and value < low + HUMIDITY_HYSTERESIS:
         return HUMIDITY_LOW
     return None
@@ -106,6 +113,7 @@ class HumidityTracker:
         now: float,
         *,
         assume: str | None = None,
+        dry_stop: float | None = None,
     ) -> str | None:
         if assume is not None and area_id not in self._seen:
             self._level[area_id] = assume
@@ -115,7 +123,7 @@ class HumidityTracker:
         elif now - self._seen.get(area_id, -math.inf) > MAX_SENSOR_STALENESS:
             self._level.pop(area_id, None)
             return None
-        level = next_humidity_level(self._level.get(area_id), value, low, high)
+        level = next_humidity_level(self._level.get(area_id), value, low, high, dry_stop=dry_stop)
         self._level[area_id] = level
         return level
 

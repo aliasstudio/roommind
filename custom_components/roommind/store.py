@@ -315,6 +315,7 @@ class RoomMindStore:
             "voc_threshold": config.get("voc_threshold"),
             "ventilation_entity": config.get("ventilation_entity", ""),
             "humidity_max": config.get("humidity_max"),
+            "humidity_dry_stop": config.get("humidity_dry_stop"),
             "humidity_min": config.get("humidity_min"),
             "dehumidifier_entity": config.get("dehumidifier_entity", ""),
             "humidifier_entity": config.get("humidifier_entity", ""),

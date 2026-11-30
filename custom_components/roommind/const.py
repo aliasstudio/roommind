@@ -8,7 +8,7 @@ from homeassistant.const import Platform
 from homeassistant.core import Context, HomeAssistant
 
 DOMAIN = "roommind"
-VERSION = "2.1.0+aliasstudio.1"
+VERSION = "2.1.0+aliasstudio.2"
 
 # Platforms
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.BINARY_SENSOR, Platform.CLIMATE]
@@ -302,14 +302,6 @@ MOLD_HYSTERESIS = 5.0  # surface RH must drop this much below warning to clear
 # ...and stay there this long: the estimate follows the air, which a heater warms in minutes
 MOLD_PREVENTION_RELEASE_MINUTES = 30
 DEFAULT_MOLD_F_RSI = 0.80  # DIN 4108-2 temperature factor; realistic for standard existing buildings
-
-# Active dehumidification — drives an AC's "dry" hvac_mode off room air RH.
-# Independent of mold prevention above: that one *raises* the heat target to
-# warm cold surfaces, this one runs the compressor to pull water out of the air.
-DEFAULT_DEHUMIDIFY_HUMIDITY_THRESHOLD = 60.0  # room air RH % — start drying at/above this
-DEFAULT_DEHUMIDIFY_STOP_THRESHOLD = 55.0  # room air RH % — stop drying at/below this
-DEHUMIDIFY_MIN_MINUTES = 10.0  # minimum time in dry mode — protects the compressor
-DEHUMIDIFY_HVAC_MODE = "dry"
 
 # Heating system profiles — residual heat modeling per system type
 # tau_minutes: exponential decay time constant of residual heat after heating stops

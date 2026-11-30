@@ -49,6 +49,16 @@ def test_one_sided_limits():
     assert next_humidity_level(HUMIDITY_HIGH, 58, None, None) is None
 
 
+def test_custom_dry_stop_applies_only_after_the_upper_limit_was_reached():
+    tracker = HumidityTracker()
+    assert tracker.evaluate("bedroom", 60, None, 62, 0, dry_stop=55) is None
+    assert tracker.evaluate("bedroom", 62, None, 62, 1, dry_stop=55) == HUMIDITY_HIGH
+    assert tracker.evaluate("bedroom", 56, None, 62, 2, dry_stop=55) == HUMIDITY_HIGH
+    assert tracker.evaluate("bedroom", 55, None, 62, 3, dry_stop=55) is None
+    assert tracker.evaluate("other", 62, None, 62, 1) == HUMIDITY_HIGH
+    assert tracker.evaluate("other", 57, None, 62, 2) is None
+
+
 def test_limits_and_regulated():
     room = {"humidity_sensor": "sensor.h", "humidity_max": 65, "humidity_min": None}
     assert humidity_limits(room) == (None, 65.0)
